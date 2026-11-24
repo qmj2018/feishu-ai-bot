@@ -137,6 +137,10 @@ async function main() {
   const codex = await ensureLocalCodex();
   process.env.CODEX_PATH = codex.path;
   const config = read(paths.config); assertCredentials(config);
+  try {
+    const { installBundledSkills } = await import('../src/skills.js');
+    installBundledSkills(['tech-design']);
+  } catch { console.warn('tech-design 技能同步失败，请检查 ~/.agents/skills 的目录权限和同名技能。'); }
   const { startBridge } = await import('../src/bridge.js');
   shutdown = await startBridge(paths.root, config);
   saveJson(processFile, { pid: process.pid, ready: true });

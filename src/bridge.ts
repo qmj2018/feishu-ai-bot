@@ -459,10 +459,13 @@ export class Bridge {
         }).catch(() => { console.error('执行中提示发送失败，任务继续运行。'); })
           .finally(() => { progressPending = false; });
       }, PROGRESS_INTERVAL_MS);
-      browser = this.sendImage && browserTurn(m.text);
+      const task = /^\/tech-design(?:\s|$)/.test(m.text)
+        ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
+        : m.text;
+      browser = this.sendImage && browserTurn(task);
       let stopReason: string;
       try {
-        const result = await Promise.race([agent.prompt(browser?.prompt ?? m.text), new Promise<never>((_, reject) => {
+        const result = await Promise.race([agent.prompt(browser?.prompt ?? task), new Promise<never>((_, reject) => {
           timer = setTimeout(() => { reject(new TaskTimeoutError()); agent?.close(); }, TASK_TIMEOUT_MS);
         })]);
         stopReason = result.stopReason;
