@@ -1,7 +1,23 @@
-export const CHAT_HELP = `飞书机器人指令
+import crypto from 'node:crypto';
+import type { Card, CardCallback, ChatMessage, CodexMode } from './types.js';
+
+export const CHAT_HELP = `帮助与操作
+直接发送消息开始任务，忙碌时可选择排队或并行。
+
+/usage · 查看用量
+/models · 切换模型
+/sessions · 切换会话
+/permissions · 权限设置
+/new · 新建会话（重置上下文，忙碌时排队）
+/cancel · 停止当前任务（不清空排队任务）
+
+/help all · 更多用法，包含审批和忙碌选择
+群聊请先 @ 机器人。`;
+
+export const CHAT_HELP_DETAILS = `飞书机器人指令
 
 帮助与状态
-/help（或 help）：显示全部聊天指令和用法。
+/help（或 help）：打开可点击的帮助卡片；/help all 查看全部用法。
 /usage：查看 Codex 账号额度和当前会话上下文用量；任务执行期间也可查询，Claude 暂不支持。
 
 任务与会话
@@ -39,3 +55,76 @@ full-access 也可写成 agent-full-access。权限设置按会话保存，切�
 使用说明
 群聊需要 @ 机器人，指令仅对白名单用户生效。每会话最多 3 条运行中/排队任务，全局最多 4 个活跃会话。
 任务执行上限 2 小时，执行中每 5 分钟提醒一次。超时后会保留会话和已有文件修改；切回原会话发送“继续”即可续接，不要用 /new 恢复旧上下文。`;
+
+export type HelpPage = 'main' | 'sessions' | 'permissions' | 'details';
+type HelpAction = { command: string } | { page: HelpPage };
+interface HelpEntry {
+  message: ChatMessage; key: string; scopeKey: string; expires: number; messageId?: string;
+  actions: Map<string, HelpAction>; used: Set<string>;
+}
+interface HelpRequest {
+  message: ChatMessage; key: string; scopeKey: string; page?: HelpPage; running: boolean; codexMode: CodexMode;
+  sessions: { key: string; running: boolean }[];
+}
+
+const modeLabels: Record<CodexMode, string> = { 'read-only': '只读', agent: '工作空间读写', 'agent-full-access': '完全访问（Full Access）' };
+export class HelpCards {
+  entries = new Map<string, HelpEntry>();
+  create({ message, key, scopeKey, page = 'main', running, codexMode, sessions }: HelpRequest) {
+    for (const [token, entry] of this.entries) if (entry.expires <= Date.now()) this.entries.delete(token);
+    while (this.entries.size >= 200) this.entries.delete(this.entries.keys().next().value!);
+    const token = crypto.randomBytes(24).toString('hex');
+    const entry: HelpEntry = { message, key, scopeKey, expires: Date.now() + 10 * 60_000, actions: new Map(), used: new Set() };
+    this.entries.set(token, entry);
+    const register = (id: string, action: HelpAction) => { entry.actions.set(id, action); return id; };
+    const button = (label: string, id: string, action: HelpAction, type: 'default' | 'primary' | 'danger' = 'default') => ({
+      tag: 'button', text: { tag: 'plain_text', content: label }, type,
+      value: { action: 'help.select', token, choice: register(id, action) },
+    });
+    const titles = { main: '帮助与操作', sessions: '切换会话', permissions: 'Codex 权限设置', details: '更多用法' };
+    const card: Card = { config: { wide_screen_mode: true }, header: { title: { tag: 'plain_text', content: titles[page] }, template: 'blue' }, elements: [] };
+    const description = (text: string) => card.elements.push({ tag: 'div', text: { tag: 'plain_text', content: text } });
+    let fallback = CHAT_HELP;
+    if (page === 'main') {
+      description(`直接发送消息开始任务。当前会话：${sessions.some(s => s.key === key) ? key.slice(0, 8) : '尚未建立'} · ${running ? '执行中 / 排队中' : '空闲'}。`);
+      card.elements.push({ tag: 'action', actions: [
+        button('查看用量', 'usage', { command: '/usage' }), button('切换模型', 'models', { command: '/models' }), button('切换会话', 'sessions', { page: 'sessions' }),
+      ] }, { tag: 'action', actions: [
+        button('权限设置', 'permissions', { page: 'permissions' }), button('新建会话', 'new', { command: '/new' }), button('停止任务', 'cancel', { command: '/cancel' }, 'danger'),
+      ] });
+      description('新建会话会重置上下文（忙碌时排队）；停止任务只取消当前任务。');
+      card.elements.push({ tag: 'action', actions: [button('更多用法', 'details', { page: 'details' })] });
+    } else if (page === 'permissions') {
+      description(`当前：${modeLabels[codexMode]}。只影响当前 Codex 会话，下一个任务生效。`);
+      card.elements.push({ tag: 'action', actions: [{ tag: 'select_static', placeholder: { tag: 'plain_text', content: '选择权限' },
+        options: [
+          ['read-only', '只读 · 越界需审批'], ['agent', '工作空间读写 · 越界或联网需审批'], ['full-access', '完全访问 · 文件和网络不受沙箱限制，无需审批'],
+        ].map(([mode, label]) => ({ text: { tag: 'plain_text', content: label }, value: register(mode, { command: `/permissions ${mode}` }) })),
+        value: { action: 'help.select', token },
+      }] });
+      fallback = `当前 Codex 权限：${modeLabels[codexMode]}\n/permissions read-only · 只读\n/permissions agent · 工作空间读写\n/permissions full-access · 完全访问（无需逐次审批）`;
+    } else if (page === 'sessions') {
+      const shown = sessions.slice(-100);
+      description(shown.length ? '选择后，后续消息使用该会话；其他任务继续运行。' : '尚未建立会话，直接发送消息即可开始。');
+      if (sessions.length > shown.length) description('显示最近 100 个会话；完整列表可发送 /sessions 查看。');
+      const options = shown.map(s => ({ text: { tag: 'plain_text', content: `${s.key === key ? '当前 · ' : ''}${s.key.slice(0, 8)} · ${s.running ? '执行中 / 排队中' : '空闲'}` },
+        value: register(s.key, { command: `/session ${s.key.slice(0, 8)}` }) }));
+      if (options.length) card.elements.push({ tag: 'action', actions: [{ tag: 'select_static', placeholder: { tag: 'plain_text', content: '选择会话' }, options, value: { action: 'help.select', token } }] });
+      fallback = shown.length ? shown.map(s => `/session ${s.key.slice(0, 8)} · ${s.running ? '执行中 / 排队中' : '空闲'}`).join('\n') : '尚未建立会话，直接发送消息即可开始。';
+    } else { description(CHAT_HELP_DETAILS); fallback = CHAT_HELP_DETAILS; }
+    if (page !== 'main') card.elements.push({ tag: 'action', actions: [button('返回帮助', 'back', { page: 'main' })] });
+    description('仅发起人可用，10 分钟有效。重复操作或切换会话后，请重新发送 /help。');
+    return { token, entry, card, fallback };
+  }
+  lookup(data: CardCallback, allowedUsers?: string[]) {
+    const token = data.action?.value?.token;
+    const entry = token ? this.entries.get(token) : undefined;
+    const choice = data.action?.value?.choice ?? data.action?.option;
+    if (!entry || data.action?.value?.action !== 'help.select' || entry.expires <= Date.now()
+      || !allowedUsers?.includes(data.operator?.open_id || '') || data.operator?.open_id !== entry.message.owner
+      || data.context?.open_chat_id !== entry.message.chat || !entry.messageId || data.context?.open_message_id !== entry.messageId
+      || typeof choice !== 'string' || entry.used.has(choice)) return null;
+    const action = entry.actions.get(choice);
+    return action ? { entry, choice, action } : null;
+  }
+}

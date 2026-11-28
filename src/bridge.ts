@@ -29,7 +29,7 @@ import { readUsage, formatUsage } from './usage.js';
 import { createMarkdownReply } from './markdown-reply.js';
 import { GroupInbox } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
-import { CHAT_HELP } from './chat-help.js';
+import { CHAT_HELP, CHAT_HELP_DETAILS, HelpCards, type HelpPage } from './chat-help.js';
 
 const connectRuntime = (options: AgentOptions & { cwd: string }) => options.provider === 'claude' ? connectClaude(options) : connectAgent(options);
 import { run, resolveProjectPath, assertCredentials } from './core.js';
@@ -107,6 +107,7 @@ export class Bridge {
   modelDiscovery: NonNullable<BridgeOptions['modelDiscovery']>;
   modelCards: ModelCards;
   busyTasks = new BusyTasks();
+  helpCards = new HelpCards();
   broker: ApprovalBroker;
   active: Map<string, AgentSession>;
   queues: Map<string, Queue>;
@@ -149,13 +150,16 @@ export class Bridge {
     const cutoff = Date.now() - 168 * 3600_000;
     this.state.seen = Object.fromEntries(Object.entries(this.state.seen).filter(([, date]) => date > cutoff).slice(-10000));
     this.persist(); // Persist before queuing: never automatically replay side effects.
+    this.dispatch(m);
+  }
+  dispatch(m: ChatMessage) {
     const reply = (text: string) => this.send(m.id, text);
-    if (m.text === '/help' || m.text === 'help') {
-      void reply(CHAT_HELP).catch(() => {}); return;
-    }
-    if (this.broker.answer(m.text, m.owner, m.chat)) return;
     const scopeKey = crypto.createHash('sha256').update(JSON.stringify([m.owner, m.chat, m.thread])).digest('hex');
     const key = this.state.routes?.[scopeKey] || scopeKey;
+    if (m.text === '/help' || m.text === 'help' || m.text === '/help all') {
+      void this.showHelp(m, key, scopeKey, m.text === '/help all' ? 'details' : 'main').catch(() => {}); return;
+    }
+    if (this.broker.answer(m.text, m.owner, m.chat)) return;
     if (/^\/task(?:\s|$)/.test(m.text)) {
       const selection = this.busyTasks.fromText(m, scopeKey);
       const message = selection ? this.chooseBusyTask(selection.token, selection.entry, selection.choice, false).content : '选择无效或已过期，请重新发送任务。';
@@ -187,6 +191,15 @@ export class Bridge {
       void this.offerBusyTask(key, scopeKey, m).catch(() => {}); return;
     }
     this.enqueue(key, m);
+  }
+  async showHelp(m: ChatMessage, key: string, scopeKey: string, page: HelpPage = 'main') {
+    if (!this.sendCard) { await this.send(m.id, page === 'details' ? CHAT_HELP_DETAILS : CHAT_HELP); return; }
+    const sessions = Object.entries(this.state.sessions).filter(([id, session]) => id === scopeKey || session.scopeKey === scopeKey)
+      .map(([id]) => ({ key: id, running: this.queues.has(id) }));
+    const { token, entry, card, fallback } = this.helpCards.create({ message: m, key, scopeKey, page, sessions, running: this.queues.has(key),
+      codexMode: this.state.sessions[key]?.codexMode || this.config.agents?.codexMode || 'read-only' });
+    try { entry.messageId = await this.sendCard(m.id, card); }
+    catch { this.helpCards.entries.delete(token); await this.send(m.id, fallback); }
   }
   async offerBusyTask(key: string, scopeKey: string, m: ChatMessage) {
     let created;
@@ -349,6 +362,26 @@ export class Bridge {
   }
   handleCard(data: CardCallback) {
     if (!this.refreshAccess()) return { toast: { type: 'error', content: '配置暂不可用，请稍后重试。' } };
+    if (data.action?.value?.action === 'help.select') {
+      const selected = this.helpCards.lookup(data, this.config.feishu?.allowedUsers);
+      if (!selected) return { toast: { type: 'error', content: '无权操作、已使用或卡片已过期，请重新发送 /help。' } };
+      const { entry, choice, action } = selected;
+      if ((this.state.routes?.[entry.scopeKey] || entry.scopeKey) !== entry.key) {
+        return { toast: { type: 'error', content: '当前会话已切换，请重新发送 /help，避免操作错会话。' } };
+      }
+      if ('command' in action && /^\/(new|models|permissions)(?:\s|$)/.test(action.command) && !this.canEnqueue(entry.key)) {
+        return { toast: { type: 'error', content: '当前队列已满，请稍后再点击。' } };
+      }
+      entry.used.add(choice);
+      if ('page' in action) {
+        void this.showHelp(entry.message, entry.key, entry.scopeKey, action.page).catch(() => {});
+      } else {
+        try { this.dispatch({ ...entry.message, text: action.command }); }
+        catch { return { toast: { type: 'error', content: '操作失败，请重新发送 /help 后重试。' } }; }
+      }
+      return { toast: { type: 'info', content: 'command' in action && /^\/(new|models|permissions)(?:\s|$)/.test(action.command)
+        ? '已接收，将按会话顺序执行。' : '已接收。' } };
+    }
     if (data.action?.value?.action === 'task.choose') {
       const selection = this.busyTasks.fromCard(data, this.config.feishu?.allowedUsers);
       return { toast: selection ? this.chooseBusyTask(selection.token, selection.entry, selection.choice)

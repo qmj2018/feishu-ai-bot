@@ -117,14 +117,16 @@ export interface FeishuMessageEvent {
 export interface CardCallback {
   operator?: { open_id?: string };
   context?: { open_chat_id?: string; open_message_id?: string };
-  action?: { value?: { action?: string; token?: string }; option?: string };
+  action?: { value?: { action?: string; token?: string; choice?: string }; option?: string };
 }
 export interface Card {
   config: { wide_screen_mode: boolean };
   header: { title: { tag: string; content: string }; template: string };
   elements: { tag: string; text?: { tag: string; content: string }; actions?: {
-    tag: string; placeholder: { tag: string; content: string };
-    options: { text: { tag: string; content: string }; value: string }[];
-    value: { action: string; token: string };
+    tag: string; placeholder?: { tag: string; content: string };
+    options?: { text: { tag: string; content: string }; value: string }[];
+    text?: { tag: string; content: string };
+    type?: 'default' | 'primary' | 'danger';
+    value: { action: string; token: string; choice?: string };
   }[] }[];
 }
