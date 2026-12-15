@@ -100,17 +100,19 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   const checkpoint = path.join(home, '.local', 'share', APP_ID, 'feishu', checkpointName);
   const previousCheckpoint = fs.lstatSync(checkpoint, { throwIfNoEntry: false }) ? checkpoint
     : path.join(home, '.local', 'share', LEGACY_APP_ID, 'feishu', checkpointName);
-  const revision = listenGroups ? 'bot-websocket-message-card-group-scopes-v2' : 'bot-websocket-message-card-scopes-v1';
+  const revision = listenGroups ? 'bot-websocket-message-card-group-scopes-v3' : 'bot-websocket-message-card-scopes-v2';
   let saved: { revision?: string; versionId?: string } | undefined;
   try { saved = JSON.parse(privateFile(previousCheckpoint).toString()); } catch {}
-  if (saved?.revision === revision && saved.versionId) {
+  // A normal redeploy must not submit another app release just for optional screenshots.
+  const previousRevision = listenGroups ? 'bot-websocket-message-card-group-scopes-v2' : 'bot-websocket-message-card-scopes-v1';
+  if (saved?.versionId && (saved.revision === revision || saved.revision === previousRevision)) {
     if (await readOnline() !== saved.versionId) throw pending();
     return;
   }
   check(await api.applicationAbility.patch({ path: appPath, data: { bot: { enable: true } } }));
   check(await api.applicationConfig.patch({ path: appPath, data: {
     scope: { add_scopes: [...[
-      'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only',
+      'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:resource:upload',
       ...(listenGroups ? ['im:message.group_msg'] : []),
     ].map(scope_name => ({ scope_name, token_type: 'tenant' as const })),
     { scope_name: 'contact:user.base:readonly', token_type: 'user' }] },
@@ -119,7 +121,7 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   } }));
   const published = await api.applicationPublish.create({ path: appPath, data: {
     mobile_default_ability: 'bot', pc_default_ability: 'bot', remark: 'Feishu AI Bot 初始化',
-    changelog: '配置 Feishu AI Bot 机器人能力、消息权限、长连接消息事件和模型选择卡片回调。',
+    changelog: '配置 Feishu AI Bot 机器人能力、消息与图片上传权限、长连接消息事件和模型选择卡片回调。',
   } });
   check(published);
   if (!published.data?.version_id) throw new Error('飞书发布接口没有返回版本 ID，无法确认应用上线');
@@ -210,7 +212,7 @@ export async function prepareFeishu({ slug, mode = 'auto', profile, env: inputEn
     if (result.status !== 0) throw new Error('已有应用绑定失败，请检查 App ID 和 App Secret');
     selected = name; app = appConfig();
   }
-  log('配置机器人能力、消息权限、长连接事件和卡片回调，并提交应用发布。');
+  log('配置机器人能力、消息与图片上传权限、长连接事件和卡片回调，并提交应用发布。');
   await configure(credentials, { env });
   log('飞书应用已确认上线。');
   await validate(credentials);

@@ -69,7 +69,8 @@ test('application setup adds required capabilities and confirms the published ve
   const config = calls[1].value.data;
   assert.deepEqual(config.event, { subscription_type: 'websocket', add_events: ['im.message.receive_v1'] });
   assert.deepEqual(config.callback, { callback_type: 'websocket', add_callbacks: ['card.action.trigger'] });
-  assert.equal(config.scope.add_scopes.length, 5);
+  assert.equal(config.scope.add_scopes.length, 6);
+  assert.ok(config.scope.add_scopes.some(scope => scope.scope_name === 'im:resource:upload' && scope.token_type === 'tenant'));
   assert.equal(config.scope.remove_scopes, undefined); assert.equal(config.visibility, undefined);
 });
 
