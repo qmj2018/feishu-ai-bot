@@ -90,9 +90,9 @@ test('directory workspace uses the configured folder and passes Codex Full Acces
     bridge.handle(event('hello', { message_id: id }));
     await [...bridge.queues.values()][0].chain;
   }
-  assert.equal(calls[0].cwd, project);
+  assert.equal(calls[0].cwd, fs.realpathSync(project));
   assert.equal(calls[0].codexMode, 'agent-full-access');
-  assert.equal(calls[1].cwd, project);
+  assert.equal(calls[1].cwd, fs.realpathSync(project));
   assert.equal(calls[1].sessionId, 'directory-session');
   assert.equal(fs.existsSync(path.join(project, '.git')), false);
 });

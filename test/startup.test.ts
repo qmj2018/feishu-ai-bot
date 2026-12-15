@@ -46,7 +46,7 @@ for (const command of ['start', 'run', 'restart']) test(`${command} --cwd persis
   const result = f.invoke(command, '--cwd', f.project, '--codex-mode', 'agent-full-access');
   assert.equal(result.status, 0, result.stderr + result.stdout);
   assert.match(result.stdout, /STARTED/);
-  assert.equal(f.read('feishu-runtime.json').project.path, f.project);
+  assert.equal(f.read('feishu-runtime.json').project.path, fs.realpathSync(f.project));
   assert.equal(f.read('feishu-runtime.json').agents.codexMode, 'agent-full-access');
   assert.equal(f.read('runtime.json').workspaceMode, 'project-directory');
   assert.deepEqual(f.read('sessions.json'), { sessions: {}, seen: { oldMessage: 123 } });
@@ -58,16 +58,18 @@ for (const command of ['start', 'run', 'restart']) test(`${command} --cwd persis
   assert.equal(start.args.includes('--foreground'), command === 'run');
 });
 
-test('managed restart stops systemd before updating configuration, then starts the unit', t => {
+test('restart updates configuration between stop and start using the platform service manager', t => {
   const f = fixture(t, true);
   const result = f.invoke('restart', '--project', f.project, '--workspace-mode', 'project-directory');
   assert.equal(result.status, 0, result.stderr);
   const calls = f.calls();
-  const stop = calls.findIndex(c => c.tool === 'systemctl' && c.args[1] === 'stop');
+  const manager = process.platform === 'linux' ? 'systemctl' : 'feishu-runtime';
+  const stop = calls.findIndex(c => c.tool === manager && c.args[1] === 'stop');
   const replace = calls.findIndex(c => c.tool === 'feishu-runtime' && c.args[1] === 'config');
-  const start = calls.findIndex(c => c.tool === 'systemctl' && c.args[1] === 'start');
+  const start = calls.findIndex(c => c.tool === manager && c.args[1] === 'start');
   assert.ok(stop >= 0 && replace > stop && start > replace);
-  assert.ok(!calls.some(c => c.tool === 'feishu-runtime' && c.args[1] === 'start'));
+  assert.ok(!calls.some(c => c.tool !== manager && c.args[1] === 'start'));
+  if (process.platform !== 'linux') assert.ok(!calls.some(c => c.tool === 'systemctl'));
 });
 
 test('invalid startup options fail before stopping the existing service or modifying configuration', t => {
