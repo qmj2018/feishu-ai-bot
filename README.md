@@ -224,8 +224,40 @@ node dist/bin/feishu-ai-bot.js configure --slug my-bot --project /absolute/path/
   保留会话 ID 和已有文件修改；在同一对话、同一线程发送“继续”可恢复该会话，无需 `/new`。
 - 模型最终回复使用飞书富文本 `post` 的 `md` 标签渲染 Markdown，支持标题、
   列表、加粗、链接、代码块及表格。长回复按字节预算和行边界分段，跨段代码块自动闭合并续接。
-  管理命令和权限确认仍使用纯文本。暂不支持图片、附件、流式卡片回复。
+  管理命令和权限确认仍使用纯文本。页面截图和普通图片以独立的图片消息回复。
 - worktree 保留用于检查修改，暂不自动删除；Git worktree 不是容器，也不隔离用户凭证。
+
+## 前端页面调试与截图
+
+在运行机器人的账号下安装一次无头 Chromium，使用项目锁定的 Playwright 版本。
+
+```bash
+npm run browser:install
+```
+
+Linux 缺少系统库时可运行 `npm run browser:install -- --with-deps`，安装系统依赖可能需要管理员权限。
+也可把缺少的共享库放在 `~/.cache/feishu-ai-bot/chromium-libs/lib/` 下，工具只为 Chromium 进程加载该目录。
+中文显示为方块时请安装中文字体。新应用的自动配置包含 `im:resource:upload`。
+复用已有应用时，请确认已开通并发布该权限或已有 `im:resource` 权限。
+
+在飞书里可以直接向 Codex 或 Claude 发送这样的请求。
+
+> 打开 http://localhost:5173，点击“详情”，等待标题出现，检查控制台和失败请求，分别发我桌面和 390×844 的截图。
+
+机器人会把浏览器工具用法传给当前 Agent，由它按会话权限执行。localhost 指机器人所在机器，
+开发服务需要在该机器上可访问。每次执行使用独立浏览器上下文，登录页需要单独的测试登录流程。
+也可以发送“把项目里的 preview.jpg 发给我”。回传现有图片无需启动 Chromium。
+每个任务最多回复 3 张 PNG 或 JPEG，单张不超过 10 MB，宽高均不超过 12000 像素。
+机器人只读取本轮临时目录中的指定文件，按编号发回原消息所在聊天。任务结束后清理临时副本，发送失败时保留文字诊断。
+
+本地可在构建后用同一入口验证页面，省略 `--output` 时只输出诊断。
+用 `--controls` 查看按钮和链接等控件名称。可重复使用 `--click`，再用
+`--wait-for` 等待元素可见，默认截取当前视口，`--full-page` 截取整页。输出文件须为新文件。
+
+```bash
+node dist/bin/browser-debug.js http://localhost:5173 --viewport 390x844 --click '#details' --wait-for 'h1' --output preview.png
+FEISHU_BROWSER_TEST=1 npm run verify
+```
 
 ## 拉取仓库和创建工作空间
 

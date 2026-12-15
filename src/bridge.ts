@@ -4,6 +4,7 @@ interface ApprovalRequest { owner: string; chat: string; sessionKey?: string; op
 interface BridgeOptions {
   root: string; config: RuntimeConfig; botId?: string;
   send: (id: string, text: string) => Promise<unknown>;
+  sendImage?: (id: string, image: Buffer) => Promise<void>;
   sendMarkdown?: (id: string, text: string) => Promise<unknown>;
   sendCard?: (id: string, card: Card) => Promise<string>;
   workingReaction?: WorkingReaction;
@@ -26,6 +27,7 @@ import { connectClaude } from './claude-client.js';
 import { ModelCards, discoverModels, effortLabel } from './model-cards.js';
 import { createWorkingReaction, type WorkingReaction } from './working-reaction.js';
 import { readUsage, formatUsage } from './usage.js';
+import { browserTurn, createImageReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
 import { GroupInbox } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
@@ -95,6 +97,8 @@ export class Bridge {
   root: string;
   config: RuntimeConfig;
   send: BridgeOptions['send'];
+  sendImage?: BridgeOptions['sendImage'];
+  cancelled = new WeakSet<AgentSession>();
   sendMarkdown?: BridgeOptions['sendMarkdown'];
   sendCard?: BridgeOptions['sendCard'];
   workingReaction?: WorkingReaction;
@@ -113,9 +117,10 @@ export class Bridge {
   queues: Map<string, Queue>;
   stateFile: string;
   state: BridgeState;
-  constructor({ root, config, send, sendMarkdown, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+  constructor({ root, config, send, sendMarkdown, sendImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
     this.root = root; this.config = config; this.send = send; this.sendCard = sendCard;
     this.sendMarkdown = sendMarkdown;
+    this.sendImage = sendImage;
     this.workingReaction = workingReaction;
     this.usageReader = usageReader;
     this.loadConfig = loadConfig;
@@ -182,7 +187,8 @@ export class Bridge {
     }
     if (m.text === '/cancel') {
       this.broker.cancel(m.owner, m.chat, key);
-      void this.active.get(key)?.cancel().catch(() => {});
+      const active = this.active.get(key);
+      if (active) { this.cancelled.add(active); void active.cancel().catch(() => {}); }
       void reply('已请求取消。').catch(() => {});
       return;
     }
@@ -421,6 +427,7 @@ export class Bridge {
     return { toast: { type: 'info', content: '已接收，将按会话顺序切换模型；完成后发送确认。' } };
   }
   async prompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>) {
+    let browser: ReturnType<typeof browserTurn>;
     let reactionId: string | undefined;
     let agent: AgentSession | undefined;
     let text = '';
@@ -452,15 +459,24 @@ export class Bridge {
         }).catch(() => { console.error('执行中提示发送失败，任务继续运行。'); })
           .finally(() => { progressPending = false; });
       }, PROGRESS_INTERVAL_MS);
+      browser = this.sendImage && browserTurn(m.text);
+      let stopReason: string;
       try {
-        await Promise.race([agent.prompt(m.text), new Promise<never>((_, reject) => {
+        const result = await Promise.race([agent.prompt(browser?.prompt ?? m.text), new Promise<never>((_, reject) => {
           timer = setTimeout(() => { reject(new TaskTimeoutError()); agent?.close(); }, TASK_TIMEOUT_MS);
         })]);
+        stopReason = result.stopReason;
       } finally { stopTimers(); }
       if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
-      if (!text.trim()) await reply('任务结束，没有文本输出。');
+      const sendImage = this.sendImage;
+      const current = agent;
+      const allowed = () => !this.cancelled.has(current) && this.refreshAccess() && !!this.config.feishu?.allowedUsers?.includes(m.owner);
+      const handled = browser && stopReason === 'end_turn' && sendImage &&
+        await browser.deliver(image => sendImage(m.id, image), reply, allowed);
+      if (!text.trim() && !handled) await reply('任务结束，没有文本输出。');
     } finally {
+      try { browser?.cleanup(); } catch { console.error('图片临时目录清理失败。'); }
       stopTimers();
       this.broker.cancel(m.owner, m.chat, key);
       this.active.delete(key);
@@ -491,6 +507,7 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   if (!botId) throw new Error('无法获取飞书 Bot 身份');
   const bridge = new Bridge({ root, config, botId, loadConfig: () => JSON.parse(fs.readFileSync(path.join(root, 'feishu-runtime.json'), 'utf8')),
     workingReaction: createWorkingReaction(client.im.v1.messageReaction),
+    sendImage: createImageReply(client.im.v1.image, client.im.v1.message),
     sendMarkdown: createMarkdownReply(client.im.v1.message), send: async (id, text) => {
     const result = await client.im.v1.message.reply({ path: { message_id: id }, data: {
       msg_type: 'text', content: JSON.stringify({ text }),

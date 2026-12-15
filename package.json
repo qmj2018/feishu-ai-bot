@@ -8,6 +8,7 @@
     "feishu-runtime": "./dist/bin/feishu-runtime.js"
   },
   "scripts": {
+    "browser:install": "playwright-core install chromium --only-shell",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run build && bash -n deploy.sh && bash -n scripts/bootstrap-system.sh && bash -n scripts/ensure-dependencies.sh && bash -n bin/feishu-runtime && bash -n bin/feishu-ai-bot && node dist/scripts/audit-dependencies.js",
@@ -22,7 +23,9 @@
   "dependencies": {
     "@agentclientprotocol/codex-acp": "1.6.2",
     "@agentclientprotocol/sdk": "1.3.0",
-    "@larksuiteoapi/node-sdk": "1.76.0"
+    "@larksuiteoapi/node-sdk": "1.76.0",
+    "image-size": "2.3.0",
+    "playwright-core": "1.59.1"
   },
   "private": true,
   "devDependencies": {

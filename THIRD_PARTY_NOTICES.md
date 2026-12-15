@@ -77,6 +77,7 @@ not replace third-party licenses. Node.js and Git are separately installed open-
 | has-tostringtag | 1.0.2 | MIT | [package](https://www.npmjs.com/package/has-tostringtag/v/1.0.2) |
 | hasown | 2.0.4 | MIT | [package](https://www.npmjs.com/package/hasown/v/2.0.4) |
 | https-proxy-agent | 5.0.1 | MIT | [package](https://www.npmjs.com/package/https-proxy-agent/v/5.0.1) |
+| image-size | 2.3.0 | MIT | [package](https://www.npmjs.com/package/image-size/v/2.3.0) |
 | is-docker | 3.0.0 | MIT | [package](https://www.npmjs.com/package/is-docker/v/3.0.0) |
 | is-in-ssh | 1.0.0 | MIT | [package](https://www.npmjs.com/package/is-in-ssh/v/1.0.0) |
 | is-inside-container | 1.0.0 | MIT | [package](https://www.npmjs.com/package/is-inside-container/v/1.0.0) |
@@ -91,6 +92,7 @@ not replace third-party licenses. Node.js and Git are separately installed open-
 | ms | 2.1.3 | MIT | [package](https://www.npmjs.com/package/ms/v/2.1.3) |
 | object-inspect | 1.13.4 | MIT | [package](https://www.npmjs.com/package/object-inspect/v/1.13.4) |
 | open | 11.0.4 | MIT | [package](https://www.npmjs.com/package/open/v/11.0.4) |
+| playwright-core | 1.59.1 | Apache-2.0 | [package](https://www.npmjs.com/package/playwright-core/v/1.59.1) |
 | powershell-utils | 0.2.1 | MIT | [package](https://www.npmjs.com/package/powershell-utils/v/0.2.1) |
 | protobufjs | 7.6.6 | BSD-3-Clause | [package](https://www.npmjs.com/package/protobufjs/v/7.6.6) |
 | proxy-from-env | 2.1.0 | MIT | [package](https://www.npmjs.com/package/proxy-from-env/v/2.1.0) |
@@ -103,6 +105,6 @@ not replace third-party licenses. Node.js and Git are separately installed open-
 | typescript | 7.0.2 | Apache-2.0 | [package](https://www.npmjs.com/package/typescript/v/7.0.2) |
 | undici-types | 6.21.0 | MIT | [package](https://www.npmjs.com/package/undici-types/v/6.21.0) |
 | vscode-jsonrpc | 9.0.3 | MIT | [package](https://www.npmjs.com/package/vscode-jsonrpc/v/9.0.3) |
-| ws | 8.22.1 | MIT | [package](https://www.npmjs.com/package/ws/v/8.22.1) |
+| ws | 8.23.2 | MIT | [package](https://www.npmjs.com/package/ws/v/8.23.2) |
 | wsl-utils | 1.0.1 | MIT | [package](https://www.npmjs.com/package/wsl-utils/v/1.0.1) |
 | zod | 4.6.7 | MIT | [package](https://www.npmjs.com/package/zod/v/4.6.7) |
