@@ -30,7 +30,7 @@ export interface BotMetadata {
 export interface RuntimeConfig {
   feishu?: { appId?: string; appSecret?: string; domain?: string; allowedUsers?: string[]; enabled?: boolean };
   project?: { path?: string; name?: string; workspaceMode?: 'per-session-worktree' | 'project-directory' };
-  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[] };
+  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; guestRepos?: string[] };
   weixin?: { enabled?: boolean };
   agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode };
   sessions?: { maxQueueSize?: number; autoCleanup?: boolean; cleanupIntervalMinutes?: number };

@@ -2,6 +2,8 @@ import type { RuntimeConfig, BridgeState, ActiveSession, CodexMode, Provider, Mo
 interface PendingApproval { owner: string; chat: string; sessionKey?: string; allowed: PermissionOption[]; resolve: (result: PermissionResult) => void; timer: NodeJS.Timeout }
 interface ApprovalRequest { owner: string; chat: string; sessionKey?: string; options: PermissionOption[]; title?: string | null; send: (text: string) => Promise<unknown> }
 interface BridgeOptions {
+  guestAnswer?: ConstructorParameters<typeof GroupGuests>[3];
+  isInternalGroup?: (chat: string) => Promise<boolean>;
   root: string; config: RuntimeConfig; botId?: string;
   send: (id: string, text: string) => Promise<unknown>;
   sendImage?: (id: string, image: Buffer) => Promise<void>;
@@ -29,6 +31,7 @@ import { createWorkingReaction, type WorkingReaction } from './working-reaction.
 import { readUsage, formatUsage } from './usage.js';
 import { browserTurn, createImageReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
+import { GroupGuests } from './group-guest.js';
 import { GroupInbox } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
 import { CHAT_HELP, CHAT_HELP_DETAILS, HelpCards, type HelpPage } from './chat-help.js';
@@ -79,9 +82,14 @@ export class ApprovalBroker {
 }
 
 export function acceptedMessage(data: FeishuMessageEvent, config: RuntimeConfig, botId?: string): ChatMessage | null {
+  if (!config.feishu?.allowedUsers?.includes(data.sender?.sender_id?.open_id || '')) return null;
+  return mentionedText(data, botId);
+}
+
+function mentionedText(data: FeishuMessageEvent, botId?: string): ChatMessage | null {
   const { message: m, sender } = data;
   const owner = sender?.sender_id?.open_id;
-  if (!owner || !m?.message_id || !m.chat_id || sender?.sender_type !== 'user' || !config.feishu?.allowedUsers?.includes(owner)) return null;
+  if (!owner || !m?.message_id || !m.chat_id || sender?.sender_type !== 'user') return null;
   if (m.message_type !== 'text') return null;
   if (m.chat_type !== 'p2p' && !(botId && m.mentions?.some(v => v.id?.open_id === botId))) return null;
   let text;
@@ -105,6 +113,8 @@ export class Bridge {
   usageReader: typeof readUsage;
   loadConfig?: () => RuntimeConfig;
   inbox: GroupInbox;
+  guests: GroupGuests;
+  isInternalGroup: (chat: string) => Promise<boolean>;
   usagePending = new Set<string>();
   botId?: string;
   agentFactory: NonNullable<BridgeOptions['agentFactory']>;
@@ -117,7 +127,7 @@ export class Bridge {
   queues: Map<string, Queue>;
   stateFile: string;
   state: BridgeState;
-  constructor({ root, config, send, sendMarkdown, sendImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+  constructor({ root, config, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
     this.root = root; this.config = config; this.send = send; this.sendCard = sendCard;
     this.sendMarkdown = sendMarkdown;
     this.sendImage = sendImage;
@@ -125,6 +135,8 @@ export class Bridge {
     this.usageReader = usageReader;
     this.loadConfig = loadConfig;
     this.inbox = new GroupInbox(root);
+    this.isInternalGroup = isInternalGroup;
+    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, send, guestAnswer, isInternalGroup);
     this.botId = botId; this.agentFactory = agentFactory; this.modelDiscovery = modelDiscovery;
     this.modelCards = new ModelCards();
     this.broker = new ApprovalBroker();
@@ -141,7 +153,7 @@ export class Bridge {
       if (!Array.isArray(latest.feishu?.allowedUsers) || latest.feishu.allowedUsers.some(id => typeof id !== 'string')) return false;
       if (latest.group?.listenChats !== undefined && (!Array.isArray(latest.group.listenChats) || latest.group.listenChats.some(id => typeof id !== 'string'))) return false;
       this.config = { ...this.config, feishu: { ...this.config.feishu, allowedUsers: latest.feishu.allowedUsers },
-        group: { ...this.config.group, listenChats: latest.group?.listenChats || [] } };
+        group: { ...this.config.group, listenChats: latest.group?.listenChats || [], guestRepos: latest.group?.guestRepos } };
       return true;
     } catch { console.error('用户与群监听配置读取失败，暂不接收新的消息或操作。'); return false; }
   }
@@ -149,13 +161,35 @@ export class Bridge {
     if (!this.refreshAccess()) return;
     try { this.inbox.observe(data, this.config.group?.listenChats); }
     catch { console.error('群消息缓存写入失败，请检查本地目录权限。'); }
-    const m = acceptedMessage(data, this.config, this.botId);
+    const trusted = acceptedMessage(data, this.config, this.botId);
+    const group = data.message?.chat_type === 'group';
+    const m = trusted || (group && this.guests.allowed(data.message?.chat_id || '', this.config)
+      ? mentionedText(data, this.botId) : null);
     if (!m || this.state.seen[m.id]) return;
     this.state.seen[m.id] = Date.now();
     const cutoff = Date.now() - 168 * 3600_000;
     this.state.seen = Object.fromEntries(Object.entries(this.state.seen).filter(([, date]) => date > cutoff).slice(-10000));
     this.persist(); // Persist before queuing: never automatically replay side effects.
+    if (!trusted) {
+      void this.guests.ask(m).catch(() => console.error('群内只读问答失败'));
+      return;
+    }
+    if (group && /^\/group-access(?:\s|$)/.test(m.text)) {
+      void this.groupAccess(m, data.message?.create_time).catch(() => console.error('群授权操作失败'));
+      return;
+    }
     this.dispatch(m);
+  }
+  private async groupAccess(m: ChatMessage, time?: string) {
+    if (m.text === '/group-access on' || m.text === '/group-access off') {
+      const on = m.text.endsWith(' on');
+      if (on && !await this.isInternalGroup(m.chat)) {
+        await this.send(m.id, '仅可在已核实的内部群开启只读问答。'); return;
+      }
+      if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+      this.guests.membership({ chat_id: m.chat, create_time: time, operator_id: { open_id: m.owner }, external: false }, on);
+    }
+    await this.send(m.id, this.guests.allowed(m.chat) ? '本群已开启只读问答。' : '本群未开启只读问答。');
   }
   dispatch(m: ChatMessage) {
     const reply = (text: string) => this.send(m.id, text);
@@ -492,7 +526,7 @@ export class Bridge {
       }
     }
   }
-  close() { for (const agent of this.active.values()) agent.close(); for (const token of this.broker.pending.keys()) this.broker.finish(token); }
+  close() { this.guests.close(); for (const agent of this.active.values()) agent.close(); for (const token of this.broker.pending.keys()) this.broker.finish(token); }
 }
 
 export async function startBridge(root: string, config: RuntimeConfig) {
@@ -509,6 +543,10 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   const botId = identity.bot?.open_id;
   if (!botId) throw new Error('无法获取飞书 Bot 身份');
   const bridge = new Bridge({ root, config, botId, loadConfig: () => JSON.parse(fs.readFileSync(path.join(root, 'feishu-runtime.json'), 'utf8')),
+    isInternalGroup: async chat => {
+      const result = await client.im.v1.chat.get({ path: { chat_id: chat } });
+      return !result.code && result.data?.external === false;
+    },
     workingReaction: createWorkingReaction(client.im.v1.messageReaction),
     sendImage: createImageReply(client.im.v1.image, client.im.v1.message),
     sendMarkdown: createMarkdownReply(client.im.v1.message), send: async (id, text) => {
@@ -526,6 +564,8 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   };
   const ws = new lark.WSClient(options);
   await ws.start({ eventDispatcher: new lark.EventDispatcher({}).register({
+    'im.chat.member.bot.added_v1': data => bridge.guests.membership(data, true),
+    'im.chat.member.bot.deleted_v1': data => bridge.guests.membership(data, false),
     'im.message.receive_v1': data => { bridge.handle(data as FeishuMessageEvent); },
     'card.action.trigger': (data: CardCallback) => bridge.handleCard(data as CardCallback),
   }) });

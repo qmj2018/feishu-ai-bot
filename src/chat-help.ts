@@ -12,7 +12,7 @@ export const CHAT_HELP = `帮助与操作
 /cancel · 停止当前任务（不清空排队任务）
 
 /help all · 更多用法，包含审批和忙碌选择
-群聊请先 @ 机器人。`;
+群聊请先 @ 机器人。白名单用户可用 /group-access on 或 off 管理本群只读问答。`;
 
 export const CHAT_HELP_DETAILS = `飞书机器人指令
 
