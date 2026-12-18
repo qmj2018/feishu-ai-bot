@@ -70,6 +70,8 @@ test('semantic decision overrides fallback and only accepts current candidate nu
   }
   assert.deepEqual(plan.parse('[[MENTION:stale:1]]\n正文').notifyIds, []);
   assert.deepEqual(plan.parse('[[MENTION:' + key + ':2,2]]\n正文').notifyIds, ['ou_b']);
+  assert.deepEqual(plan.parse('[[MENTION:' + key + ':?]]\n请明确通知谁。'),
+    { text: '请明确通知谁。', notifyIds: [], clarification: true });
 });
 
 test('reply lookup follows only this bot’s result to a same-chat task', async () => {
@@ -144,4 +146,35 @@ test('task assignment and one follow-up send native mentions scoped to the same 
   assert.deepEqual(posts.map(post => post.flat().filter(tag => tag.tag === 'at').map(tag => tag.user_id)),
     [['ou_a'], [], ['ou_a'], []]);
   assert.equal(posts[0][1][0].text, '请检查任务进度并回复。');
+});
+
+test('verified mention candidates survive one clarification and then expire', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mention-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const posts = [], prompts = [];
+  const bridge = new Bridge({ root, botId: 'ou_bot', config: { ...config, project: { workspaceMode: 'project-directory', path: root } },
+    send: async () => {}, sendMarkdown: createMarkdownReply({ reply: async payload => {
+      posts.push(JSON.parse(payload.data.content).zh_cn.content); return { code: 0 };
+    } }),
+    agentFactory: async options => ({ sessionId: 'test', close() {}, async cancel() {}, async setModel() {},
+      async prompt(prompt) {
+        prompts.push(prompt);
+        const key = prompt.match(/MENTION:(\w+):/)?.[1];
+        const index = prompts.length - 1;
+        const answer = index === 1 ? `[[MENTION:${key}:?]]\n请明确要通知哪一个机器人。`
+          : key ? `[[MENTION:${key}:1]]\n请检查并反馈当前是否还有任务在执行。` : '无法确认收件人。';
+        options.onText(answer);
+        return { stopReason: 'end_turn' };
+      } }),
+  });
+  const messages = ['通知 @_user_1 检查是否还有任务', '通知群里的另一个机器人检查', '张三', '再通知他一次'];
+  for (const [i, request] of messages.entries()) {
+    bridge.handle(event(request, { message_id: 'clarify-' + i }));
+    await Promise.all([...bridge.queues.values()].map(q => q.chain));
+  }
+  assert.match(prompts[1], /上一轮的本条第1个提及/);
+  assert.match(prompts[2], /上一轮的本条第1个提及/);
+  assert.doesNotMatch(prompts[3], /上一轮的本条第1个提及/);
+  assert.deepEqual(posts.map(post => post.flat().filter(tag => tag.tag === 'at').map(tag => tag.user_id)),
+    [['ou_a'], [], ['ou_a'], []]);
 });

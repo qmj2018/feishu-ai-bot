@@ -119,7 +119,8 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
 
 export class Bridge {
   lookup?: BridgeOptions['lookup'];
-  private lastMentions = new WeakMap<ActiveSession, { expires: number; people: NonNullable<ChatMessage['mentionCandidates']> }>();
+  private lastMentions = new WeakMap<ActiveSession, { expires: number; people: NonNullable<ChatMessage['mentionCandidates']>;
+    clarifications: number }>();
   downloadImage?: BridgeOptions['downloadImage'];
   root: string;
   config: RuntimeConfig;
@@ -570,9 +571,14 @@ export class Bridge {
       if (text.trim() && target) await this.alertOwner(m.id, text, m);
       else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
-      if (authorized && !result.needed && plan?.current.length && text.trim()) {
-        const people = notifyIds?.length ? plan.current.filter(person => notifyIds.includes(person.id)) : plan.current;
-        this.lastMentions.set(saved, { expires: Date.now() + 10 * 60_000, people });
+      if (authorized && !result.needed && plan && text.trim()) {
+        if (plan.current.length) {
+          const people = notifyIds?.length ? plan.current.filter(person => notifyIds.includes(person.id)) : plan.current;
+          this.lastMentions.set(saved, { expires: Date.now() + 10 * 60_000, people, clarifications: 0 });
+        } else if (decision?.clarification && previous && previous.clarifications < 1) {
+          // Preserve a verified candidate across one explicit clarification only.
+          this.lastMentions.set(saved, { ...previous, clarifications: previous.clarifications + 1 });
+        }
       }
       const { sendImage, sendVideo } = this;
       const current = agent;
