@@ -542,7 +542,8 @@ export class Bridge {
       browser = this.sendImage && browserTurn(task);
       const plan = this.sendMarkdown && await mentionPlan(m, this.botId, this.lookup);
       const prompt = (browser?.prompt ?? task) + (plan ? '\n\n' + plan.instructions : '');
-      const configuredTask = buildAgentPrompt(prompt, this.config, saved.cwd);
+      const history = this.inbox.historyContext(m, this.config.group?.listenChats);
+      const configuredTask = buildAgentPrompt(history ? history + '\n\n当前用户请求：\n' + prompt : prompt, this.config, saved.cwd);
       let stopReason: string;
       try {
         const result = await Promise.race([agent.prompt(configuredTask, image), new Promise<never>((_, reject) => {

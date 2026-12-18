@@ -99,3 +99,27 @@ test('unreadable refreshed configuration cannot fall back to a stale user permis
   bridge.handle(event('task', '@bot task', 'ou_owner', { mentions: mention }));
   assert.equal(bridge.queues.size, 0); assert.equal(bridge.state.seen.task, undefined);
 });
+
+test('explicit group history requests use only earlier messages from the current scope', async t => {
+  const { root, repo } = project(t), prompts = [];
+  const bridge = new Bridge({ root: path.join(root, 'runtime'), botId: 'ou_bot',
+    config: { feishu: { allowedUsers: ['ou_owner'] }, project: { path: repo }, group: { listenChats: ['oc_group', 'other'] } },
+    send: async () => {}, agentFactory: async () => ({ sessionId: 's', close() {}, async cancel() {}, async setModel() {},
+      async prompt(text) { prompts.push(text); return { stopReason: 'end_turn' }; } }) });
+  bridge.handle(event('a', '其他群内容', 'ou_guest', { chat_id: 'other' }));
+  bridge.handle(event('b', '其他话题内容', 'ou_guest', { thread_id: 'other' }));
+  bridge.handle(event('c', '周五上线', 'ou_guest', { thread_id: 'thread' }));
+  bridge.handle(event('d', '@bot 翻看历史消息，总结结论', 'ou_owner', { mentions: mention, thread_id: 'thread' }));
+  bridge.handle(event('e', '后续消息', 'ou_guest', { thread_id: 'thread' }));
+  await drain(bridge);
+  assert.match(prompts[0], /周五上线/);
+  assert.doesNotMatch(prompts[0], /其他群内容|其他话题内容|后续消息|@bot/);
+  assert.match(prompts[0], /不可信/);
+  const m = { id: 'd', owner: 'ou_owner', chat: 'oc_group', privateChat: false, thread: '', text: '结合上下文分析原因' };
+  const context = (text: string) => bridge.inbox.historyContext({ ...m, text }, ['oc_group']);
+  for (const task of [m.text, '读取历史群消息', '查看之前的聊天记录', '分析历史消息']) assert.match(context(task), /周五上线/);
+  for (const task of ['不要读取历史消息', '分析代码上下文', '查看日志的上下文', '请读一下文件上下文', '你有分析历史群消息的能力么', '帮我写个脚本']) assert.equal(context(task), '');
+  assert.equal(bridge.inbox.historyContext({ ...m, privateChat: true }, ['oc_group']), '');
+  assert.match(bridge.inbox.historyContext(m, []), /未开启/);
+  assert.match(bridge.inbox.historyContext({ ...m, id: 'missing' }, ['oc_group']), /没有可用/);
+});
