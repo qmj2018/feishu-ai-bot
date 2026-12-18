@@ -174,7 +174,7 @@ export async function prepareFeishu({ slug, mode = 'auto', profile, env: inputEn
       && exists(previousCli, env) && commandRunner(previousCli, ['--version'], { env, allowFailure: true }).status === 0) cli = previousCli;
     if (!exists(cli, env) || commandRunner(cli, ['--version'], { env, allowFailure: true }).status !== 0) {
       log('安装缺失的飞书官方 CLI。');
-      commandRunner('npm', ['install', '--prefix', prefix, '--no-save', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '@larksuite/cli@1.0.100'], { env, inherit: true });
+      commandRunner('npm', ['install', '--prefix', prefix, '--no-save', '--no-audit', '--no-fund', '--registry=https://registry.npmjs.org/', '@larksuite/cli@1.0.101'], { env, inherit: true });
     }
     if (commandRunner(cli, ['--version'], { env, allowFailure: true }).status !== 0) throw new Error('飞书 CLI 安装校验失败');
   } else log('OK  复用本机飞书 CLI。');

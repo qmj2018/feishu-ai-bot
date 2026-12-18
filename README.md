@@ -7,7 +7,8 @@
 ## 安装
 
 支持 Linux，以及 Windows 上的 WSL Linux（推荐 Ubuntu/Debian）。将项目下载或克隆到 WSL 中，
-进入目录后运行一键部署；Node.js 22.22.2+、npm、Git 会先检查，已有且可用的直接复用，缺失或版本不满足要求才安装。
+进入目录后运行一键部署；Node.js 22.22.2+、npm、Git、`lark-cli` 和 `bytedcli` 会先检查，已有且可用的直接复用；Node.js 版本不满足要求或其他命令缺失时才安装。
+`lark-cli` 使用飞书官方公共 npm 源，`bytedcli` 使用公司内部 `https://bnpm.byted.org`，后者需要公司网络。
 Linux 支持 systemd 用户服务；WSL 未启用 systemd 或 linger 不可用时自动使用后台进程。
 macOS 可使用已构建 CLI 前台运行，一键依赖安装入口目前面向 Linux / WSL。
 
@@ -406,10 +407,12 @@ node dist/bin/feishu-ai-bot.js verify --slug my-bot --json
 ```
 
 全新目录可直接运行 `./deploy.sh`，无需预先运行 `npm ci`；脚本先补齐缺失的 Node.js/npm/Git，
-再检查 lockfile 对应的依赖并按需安装，完成构建、测试、模型检查和飞书配置。
+再检查并按需安装用户级 `lark-cli`、`bytedcli` 和 lockfile 对应依赖，完成构建、测试、模型检查和飞书配置。
+两个 CLI 都安装到 `~/.local`，重复启动只做可用性检查并复用现有版本。非公司网络确实不需要内部能力时，
+可显式设置 `FEISHU_AI_BOT_SKIP_BYTEDCLI=1` 跳过 `bytedcli`；默认不会静默忽略内部 CLI 安装失败。
 重复部署会复用工具、依赖、Codex 登录及机器人配置。WSL 关闭、`wsl --shutdown` 或电脑休眠时
 机器人会离线；后台进程模式不会自动启动 WSL 本身。
-不访问内部包源。
+除默认安装 `bytedcli` 使用公司内部 `bnpm.byted.org` 外，项目依赖与 `lark-cli` 均使用公共 npm 源。
 `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 可按网络需要设置，模型和代理配置保存到
 `~/.config/feishu-ai-bot/<slug>.proxy.env`（0600），支持 `--proxy-mode direct` 清除代理。
 `CODEX_PATH` 同样保存到该文件。后台运行日志位于 runtime 的 `logs/feishu-runtime.log`；

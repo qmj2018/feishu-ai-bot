@@ -275,6 +275,7 @@ async function main() {
     return;
   }
   if (command === "install") {
+    run("bash", [path.join(PROJECT_ROOT, "scripts/ensure-agent-clis.sh")], { inherit: true });
     installPinnedPackages();
     const values = resolveServiceEnvironment({ previous: readServiceEnvironment(slug) });
     await ensureLocalCodex({ env: { ...process.env, ...values }, update: args.includes('--update-codex') });

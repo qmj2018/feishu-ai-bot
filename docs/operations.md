@@ -1,6 +1,6 @@
 # 运维验收
 
-1. 在 Linux / Windows WSL Linux 中运行 `./deploy.sh --project <git-root>`。检查已有 Node/npm/Git、lockfile 对应依赖均被复用，缺失才安装。Ubuntu/Debian 支持 apt 补齐系统工具；Node 安装到用户目录并核验官方摘要。
+1. 在 Linux / Windows WSL Linux 中运行 `./deploy.sh --project <git-root>`。检查已有 Node/npm/Git、`lark-cli`、`bytedcli` 和 lockfile 对应依赖均被复用，缺失才安装。两个 CLI 安装到 `~/.local`；`bytedcli` 使用内部 `bnpm.byted.org`，只有明确设置 `FEISHU_AI_BOT_SKIP_BYTEDCLI=1` 才跳过。Ubuntu/Debian 支持 apt 补齐系统工具；Node 安装到用户目录并核验官方摘要。
 2. 已有 Codex 应跳过下载和升级；只有缺失时安装，未登录时引导设备登录。显式升级使用 `install --update-codex`；自定义入口使用 `CODEX_PATH` 或 `--codex-path`。
 3. 已有本地机器人应直接复用。无配置时测试申请/已有/取消三条路径，确认只有选择申请才运行 `config init --new`；已有应用按需完成飞书登录并建立用户白名单。应用发布审核未通过时不能报告部署成功，重新运行不得重复创建应用或重复提审。
 4. 前台 run 或 Linux deploy，检查 status 和 verify。

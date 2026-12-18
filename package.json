@@ -11,7 +11,7 @@
     "browser:install": "playwright-core install chromium --only-shell",
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run build && bash -n deploy.sh && bash -n scripts/bootstrap-system.sh && bash -n scripts/ensure-dependencies.sh && bash -n bin/feishu-runtime && bash -n bin/feishu-ai-bot && node dist/scripts/audit-dependencies.js",
+    "check": "npm run build && bash -n deploy.sh && bash -n scripts/bootstrap-system.sh && bash -n scripts/ensure-agent-clis.sh && bash -n scripts/ensure-dependencies.sh && bash -n bin/feishu-runtime && bash -n bin/feishu-ai-bot && node dist/scripts/audit-dependencies.js",
     "test": "npm run build && node --test dist/test/*.test.js",
     "verify": "npm run check && node --test dist/test/*.test.js",
     "audit:licenses": "npm run build && node dist/scripts/audit-dependencies.js"
