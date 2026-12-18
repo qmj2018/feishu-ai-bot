@@ -32,7 +32,8 @@ export interface RuntimeConfig {
   project?: { path?: string; name?: string; workspaceMode?: 'per-session-worktree' | 'project-directory' };
   group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; guestRepos?: string[] };
   weixin?: { enabled?: boolean };
-  agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode };
+  agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode;
+    persona?: string; systemPrompt?: string; instructionsFile?: string };
   sessions?: { maxQueueSize?: number; autoCleanup?: boolean; cleanupIntervalMinutes?: number };
   permissions?: { strategy?: string; allowedTools?: string[]; deniedTools?: string[]; timeoutSeconds?: number };
   deduplication?: { enabled?: boolean; maxRecords?: number; expireHours?: number };

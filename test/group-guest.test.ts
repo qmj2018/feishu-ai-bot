@@ -12,7 +12,9 @@ const invite = { chat_id: 'oc_a', operator_id: { open_id: 'ou_owner' }, create_t
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guest-test-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
-  const config = { feishu: { allowedUsers: ['ou_owner'] }, group: { guestRepos: [root] }, agents: { codexMode: 'agent-full-access' as const } };
+  const config = { feishu: { allowedUsers: ['ou_owner'] }, group: { guestRepos: [root] },
+    agents: { codexMode: 'agent-full-access' as const, persona: undefined as string | undefined,
+      systemPrompt: undefined as string | undefined } };
   const sent = [], questions = [];
   let calls = 0;
   const make = (extra = {}) => new Bridge({ config, root, botId: 'ou_bot', loadConfig: () => config,
@@ -67,6 +69,16 @@ test('removal aborts a running answer and prevents late delivery, even if re-inv
   b.guests.membership({...invite,create_time:'110'},false);
   b.guests.membership({...invite,create_time:'120'},true);
   assert.equal(signal.aborted,true);finish('late');await tick();assert.equal(f.sent.length,0);
+});
+test('guest questions inherit public persona and reply only once after completion', async t => {
+  const f=fixture(t);let finish, received;
+  f.config.agents.persona = 'Qimengjun assistant'; f.config.agents.systemPrompt = 'Think carefully';
+  const b=f.make({guestAnswer:(_q,_r,_s,agents)=>{received=agents;return new Promise(resolve=>{finish=resolve;});}});
+  b.guests.membership(invite,true);b.handle(f.event());await tick();
+  assert.equal(f.sent.length,0);
+  assert.equal(received.persona,f.config.agents.persona);assert.equal(received.systemPrompt,f.config.agents.systemPrompt);
+  finish('final answer');await tick();
+  assert.deepEqual(f.sent,[['m1','final answer']]);
 });
 test('removing the inviter, clearing repos or switching to an external group fails closed', async t => {
   const f=fixture(t),b=f.make();b.guests.membership(invite,true);

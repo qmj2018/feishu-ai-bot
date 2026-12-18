@@ -35,6 +35,7 @@ import { GroupGuests } from './group-guest.js';
 import { GroupInbox } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
 import { CHAT_HELP, CHAT_HELP_DETAILS, HelpCards, type HelpPage } from './chat-help.js';
+import { buildAgentPrompt } from './agent-instructions.js';
 
 const connectRuntime = (options: AgentOptions & { cwd: string }) => options.provider === 'claude' ? connectClaude(options) : connectAgent(options);
 import { run, resolveProjectPath, assertCredentials } from './core.js';
@@ -153,7 +154,9 @@ export class Bridge {
       if (!Array.isArray(latest.feishu?.allowedUsers) || latest.feishu.allowedUsers.some(id => typeof id !== 'string')) return false;
       if (latest.group?.listenChats !== undefined && (!Array.isArray(latest.group.listenChats) || latest.group.listenChats.some(id => typeof id !== 'string'))) return false;
       this.config = { ...this.config, feishu: { ...this.config.feishu, allowedUsers: latest.feishu.allowedUsers },
-        group: { ...this.config.group, listenChats: latest.group?.listenChats || [], guestRepos: latest.group?.guestRepos } };
+        group: { ...this.config.group, listenChats: latest.group?.listenChats || [], guestRepos: latest.group?.guestRepos },
+        agents: { ...this.config.agents, persona: latest.agents?.persona, systemPrompt: latest.agents?.systemPrompt,
+          instructionsFile: latest.agents?.instructionsFile } };
       return true;
     } catch { console.error('用户与群监听配置读取失败，暂不接收新的消息或操作。'); return false; }
   }
@@ -497,9 +500,10 @@ export class Bridge {
         ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
         : m.text;
       browser = this.sendImage && browserTurn(task);
+      const configuredTask = buildAgentPrompt(browser?.prompt ?? task, this.config, saved.cwd);
       let stopReason: string;
       try {
-        const result = await Promise.race([agent.prompt(browser?.prompt ?? task), new Promise<never>((_, reject) => {
+        const result = await Promise.race([agent.prompt(configuredTask), new Promise<never>((_, reject) => {
           timer = setTimeout(() => { reject(new TaskTimeoutError()); agent?.close(); }, TASK_TIMEOUT_MS);
         })]);
         stopReason = result.stopReason;

@@ -68,6 +68,7 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
   feishu-ai-bot setup [--slug <slug>] [--name <name>] [--cwd <dir>|--project <git-dir>]
   feishu-ai-bot configure [--slug <slug>] [--project <dir>]
     [--workspace-mode <per-session-worktree|project-directory>] [--codex-mode <read-only|agent|agent-full-access>]
+    [--persona <text>] [--prompt <text>] [--agents-file <path-to-md>]
   feishu-ai-bot start|stop|restart|status [--slug <slug>]
   feishu-ai-bot doctor [--slug <slug>]
   feishu-ai-bot verify [--slug <slug>] [--json]
@@ -113,7 +114,8 @@ function workspaceOptions(args: string[]) {
   if (workspaceMode && !['per-session-worktree', 'project-directory'].includes(workspaceMode)) throw new Error('工作空间模式无效');
   const codexMode = valueAfter(args, '--codex-mode');
   if (codexMode && !['read-only', 'agent', 'agent-full-access'].includes(codexMode)) throw new Error('Codex 权限模式无效');
-  return { workspaceMode, codexMode };
+  return { workspaceMode, codexMode, persona: valueAfter(args, '--persona'),
+    systemPrompt: valueAfter(args, '--prompt'), instructionsFile: valueAfter(args, '--agents-file') };
 }
 
 function writeStdout(value: unknown): void {
@@ -125,7 +127,8 @@ function writeResult(value: unknown, json = false) {
   else writeStdout(value);
 }
 
-function configure(slug: string, projectPath: string, displayName = DEFAULT_DISPLAY_NAME, modes: { workspaceMode?: string; codexMode?: string } = {}) {
+function configure(slug: string, projectPath: string, displayName = DEFAULT_DISPLAY_NAME, modes: { workspaceMode?: string; codexMode?: string;
+  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}) {
   const bot = findBot(slug);
   if (!bot) throw new Error(`Runtime 不存在: ${slug}；请先运行 setup`);
   const status = botStatus(slug, { allowFailure: true });
@@ -143,7 +146,8 @@ function configure(slug: string, projectPath: string, displayName = DEFAULT_DISP
   writeStdout(`安全配置已应用到 ${slug}，凭证未输出到终端。`);
 }
 
-function setupRuntime(slug: string, projectPath: string, displayName: string, modes: { workspaceMode?: string; codexMode?: string } = {}) {
+function setupRuntime(slug: string, projectPath: string, displayName: string, modes: { workspaceMode?: string; codexMode?: string;
+  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}) {
   const existing = findBot(slug);
   const workspaceMode = modes.workspaceMode || (existing && readRuntimeConfig(existing).project?.workspaceMode);
   resolveProjectPath(projectPath, { requireGit: workspaceMode !== 'project-directory' });
@@ -161,7 +165,7 @@ function setupRuntime(slug: string, projectPath: string, displayName: string, mo
 
 function launchRuntime(command: string, args: string[], slug: string) {
   const modes = workspaceOptions(args);
-  const override = ['--cwd', '--project', '--workspace-mode', '--codex-mode'].some(flag => args.includes(flag));
+  const override = ['--cwd', '--project', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file'].some(flag => args.includes(flag));
   let current, next;
   if (override) {
     const bot = findBot(slug);
@@ -303,7 +307,7 @@ async function main() {
   if (command === "deploy") {
     if (args.includes("--help") || args.includes("-h")) { writeStdout(HELP); return; }
     const booleans = new Set(["--skip-install", "--no-service", '--update-codex']);
-    const flags = new Set(["--slug", "--project", '--cwd', '--workspace-mode', '--codex-mode', "--name", "--model", "--proxy-mode", "--timeout", "--service", "--repo", "--workspace", "--workspace-root", "--branch", "--codex-path", '--feishu-mode', '--feishu-profile', ...booleans]);
+    const flags = new Set(["--slug", "--project", '--cwd', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file', "--name", "--model", "--proxy-mode", "--timeout", "--service", "--repo", "--workspace", "--workspace-root", "--branch", "--codex-path", '--feishu-mode', '--feishu-profile', ...booleans]);
     for (let index = 0; index < args.length; index++) {
       if (!flags.has(args[index])) throw new Error(`未知部署参数: ${args[index]}`);
       if (!booleans.has(args[index])) { valueAfter(args.slice(index), args[index]); index++; }
@@ -317,6 +321,8 @@ async function main() {
     const modes = workspaceOptions(args);
     await deploy({
       workspaceMode: modes.workspaceMode || current?.project?.workspaceMode, codexMode: modes.codexMode || current?.agents?.codexMode,
+      persona: modes.persona || current?.agents?.persona, systemPrompt: modes.systemPrompt || current?.agents?.systemPrompt,
+      instructionsFile: modes.instructionsFile || current?.agents?.instructionsFile,
       slug, service: service as DeployOptions["service"], repo: valueAfter(args, "--repo"), workspaceName: valueAfter(args, "--workspace"),
       workspaceRoot: valueAfter(args, "--workspace-root"), branch: valueAfter(args, "--branch"),
       projectPath: valueAfter(args, '--cwd') || valueAfter(args, "--project", args.includes("--repo") || args.includes("--workspace") ? undefined : current?.project?.path || projectPath),

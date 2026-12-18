@@ -96,6 +96,27 @@ test('directory workspace uses the configured folder and passes Codex Full Acces
   assert.equal(calls[1].sessionId, 'directory-session');
   assert.equal(fs.existsSync(path.join(project, '.git')), false);
 });
+test('bridge applies configured persona, prompt and AGENTS.md before the owner request', async t => {
+  const root = temporary(t);
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, 'AGENTS.md'), 'Workspace rule.');
+  let received = '';
+  const bridge = new Bridge({ root: path.join(root, 'runtime'),
+    config: { ...config, project: { path: project, workspaceMode: 'project-directory' },
+      agents: { persona: 'Configured persona.', systemPrompt: 'Configured prompt.', instructionsFile: 'AGENTS.md' } },
+    send: async () => {}, agentFactory: async () => ({
+      sessionId: 'configured-session', close() {}, async cancel() {}, async setModel() {},
+      async prompt(value) { received = value; return { stopReason: 'end_turn' }; },
+    }),
+  });
+  bridge.handle(event('User request'));
+  await [...bridge.queues.values()][0].chain;
+  assert.match(received, /Configured persona/);
+  assert.match(received, /Configured prompt/);
+  assert.match(received, /Workspace rule/);
+  assert.ok(received.indexOf('Configured persona') < received.indexOf('User request'));
+});
 for (const codexMode of [undefined, 'agent-full-access'] as const) for (const restored of [false, true]) {
 test(`ACP applies ${codexMode || 'read-only'} to ${restored ? 'restored' : 'new'} sessions and forwards permissions`, async t => {
   const root = temporary(t);
@@ -158,7 +179,7 @@ test('runtime management works in a fresh checkout before SDK dependencies are i
   fs.mkdirSync(path.join(checkout, 'bin'), { recursive: true });
   fs.mkdirSync(path.join(checkout, 'src'));
   fs.writeFileSync(path.join(checkout, 'package.json'), '{"type":"module"}');
-  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
+  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/agent-instructions.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
     fs.copyFileSync(new URL('../' + file, import.meta.url), path.join(checkout, file));
   }
   const env = { ...process.env, HOME: root };

@@ -117,6 +117,23 @@ node dist/bin/feishu-ai-bot.js run --slug my-bot
 再运行 `FEISHU_*` 环境变量配置下的 `node dist/bin/feishu-runtime.js bots setup my-bot`。
 白名单和监听群可使用下列管理命令，在运行此版本的机器人上按消息热加载，无需重启。
 
+### 人设、提示词与 AGENTS.md
+
+停止机器人后，可通过 `configure` 设置持久化的人设、工作提示词和 Markdown 指令文件，再重新启动：
+
+```bash
+./bin/feishu-ai-bot stop --slug my-bot
+./bin/feishu-ai-bot configure --slug my-bot --project /absolute/path/to/project \
+  --persona "你是团队的资深全栈工作助手。" \
+  --prompt "结论优先，充分核实后再回复。" \
+  --agents-file /absolute/path/to/AGENTS.md
+./bin/feishu-ai-bot start --slug my-bot
+```
+
+`--persona` 和 `--prompt` 对白名单会话及群内访客问答生效；`--agents-file` 仅对白名单会话生效，避免向访客加载个人或工作区规则。指令文件必须是非符号链接的普通 `.md` 文件，最大 64 KB；相对路径按每个会话的工作目录解析。配置更新后，每轮任务都会先组合管理员指令，再处理用户问题。
+
+群内访客只在明确 @ 机器人时进入独立的只读问答流程；机器人不会发送五分钟进度提醒，而是在推理完成后统一回复一次最终结果。
+
 ### 群内只读问答
 
 在 `feishu-runtime.json` 的 `group.guestRepos` 中填写允许群成员查询的 Git 仓库绝对路径数组。留空或删除该字段即可关闭。仅选择允许向目标群全体成员披露的源码。飞书应用需要能读取群信息，并订阅 `im.chat.member.bot.added_v1` 和 `im.chat.member.bot.deleted_v1`，用户还需在应用可用范围内。

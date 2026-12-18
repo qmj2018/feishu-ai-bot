@@ -114,6 +114,11 @@ test("secureConfig preserves credentials and enforces safe defaults", () => {
   assert.equal(next.shell.enabled, false);
   assert.equal(next.project.path, fs.realpathSync(dir));
   assert.deepEqual(next.custom, { keep: true });
+  const instructed = secureConfig(next, { projectPath: dir, persona: 'persona', systemPrompt: 'prompt', instructionsFile: 'AGENTS.md' });
+  assert.equal(instructed.agents.persona, 'persona');
+  assert.equal(instructed.agents.systemPrompt, 'prompt');
+  assert.equal(instructed.agents.instructionsFile, 'AGENTS.md');
+  assert.throws(() => secureConfig(next, { projectPath: dir, instructionsFile: 'rules.txt' }), /Markdown/);
 });
 
 test("secureConfig rejects a subdirectory instead of the repository root", () => {

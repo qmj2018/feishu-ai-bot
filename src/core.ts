@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { PROJECT_ROOT } from "./paths.js";
 import { localCodexPath } from "./local-codex.js";
 import { APP_ID, APP_DISPLAY_NAME } from './identity.js';
+import { validateAgentSettings } from './agent-instructions.js';
 
 export const BRIDGE_VERSION = "0.3.0";
 export const CODEX_ACP_VERSION = "1.6.2";
@@ -148,9 +149,13 @@ export function readRuntimeConfig(bot: BotMetadata, env: Environment = process.e
 
 export function secureConfig<T extends RuntimeConfig>(current: T, { projectPath, displayName = DEFAULT_DISPLAY_NAME,
   workspaceMode = current.project?.workspaceMode || 'per-session-worktree', codexMode = current.agents?.codexMode || 'read-only',
-}: { projectPath?: string; displayName?: string; workspaceMode?: string; codexMode?: string } = {}): Omit<T, keyof RuntimeConfig> & RuntimeConfig {
+  persona = current.agents?.persona, systemPrompt = current.agents?.systemPrompt,
+  instructionsFile = current.agents?.instructionsFile,
+}: { projectPath?: string; displayName?: string; workspaceMode?: string; codexMode?: string;
+  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}): Omit<T, keyof RuntimeConfig> & RuntimeConfig {
   if (workspaceMode !== 'per-session-worktree' && workspaceMode !== 'project-directory') throw new Error('工作空间模式无效');
   if (codexMode !== 'read-only' && codexMode !== 'agent' && codexMode !== 'agent-full-access') throw new Error('Codex 权限模式无效');
+  validateAgentSettings({ persona, systemPrompt, instructionsFile });
   const project = resolveProjectPath(projectPath, { requireGit: workspaceMode !== 'project-directory' });
   return {
     ...current,
@@ -162,6 +167,9 @@ export function secureConfig<T extends RuntimeConfig>(current: T, { projectPath,
       ...current.agents,
       defaultAgent: "codex",
       codexMode,
+      persona,
+      systemPrompt,
+      instructionsFile,
       enableAutoStart: true,
       acpInitializeTimeoutMs: current.agents?.acpInitializeTimeoutMs || 120000,
     },
@@ -219,6 +227,7 @@ export function inspectSecurity(config: RuntimeConfig, metadata: Partial<BotMeta
     issues.push("workspaceMode 与项目配置不一致或无效");
   }
   if (!['read-only', 'agent', 'agent-full-access'].includes(config.agents?.codexMode || 'read-only')) issues.push('Codex 权限模式无效');
+  try { validateAgentSettings(config.agents); } catch (error) { issues.push(error.message); }
   if (status?.nobind === true) issues.push("Runtime 不能以 --nobind 启动");
   return issues;
 }
