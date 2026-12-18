@@ -18,6 +18,24 @@ cd feishu-ai-bot
 ./deploy.sh --slug my-bot --project /absolute/path/to/git-repo
 ```
 
+### 从远端最新版本安全重启
+
+已有 systemd 用户服务时，可先只准备并验证 `origin/HEAD` 的最新提交：
+
+```bash
+./restart-latest.sh --prepare-only
+```
+
+明确确认需要切换后执行：
+
+```bash
+./restart-latest.sh
+```
+
+脚本不会使用未提交改动或未推送分支。它会在停止现有服务前完成 fetch、不可变 release 构建和完整校验，
+再通过 systemd drop-in 切换并检查 Runtime；新版本未按时 ready 时自动恢复上一份服务定义。
+脚本只切换已存在的应用代码，不自动申请或发布新增的飞书权限；权限变更仍需单独确认并执行部署流程。
+
 实现、CLI 和测试使用 TypeScript；首次安装的引导入口使用 Bash，编译输出位于忽略提交的 `dist/`。
 `npm run verify` 会先编译并进行生产源码的严格类型检查，再运行编译后的测试。
 独立构建和类型检查可使用：
