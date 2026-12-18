@@ -13,7 +13,7 @@ interface BridgeOptions {
   send: (id: string, text: string) => Promise<unknown>;
   sendVideo?: (id: string, video: Buffer) => Promise<void>;
   sendImage?: (id: string, image: Buffer) => Promise<void>;
-  sendMarkdown?: (id: string, text: string, notifyIds?: string[]) => Promise<unknown>;
+  sendMarkdown?: (id: string, text: string, notifyIds?: string[], context?: { chat: string; group?: boolean }) => Promise<unknown>;
   sendCard?: (id: string, card: Card) => Promise<string>;
   workingReaction?: WorkingReaction;
   usageReader?: typeof readUsage;
@@ -37,6 +37,7 @@ import { createWorkingReaction, type WorkingReaction } from './working-reaction.
 import { readUsage, formatUsage } from './usage.js';
 import { browserTurn, createImageReply, createVideoReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
+import { createGroupMentionResolver } from './mention-reply.js';
 import { answerGuest, GroupGuests } from './group-guest.js';
 import { GroupBots } from './group-bot.js';
 import { GroupInbox } from './group-inbox.js';
@@ -181,7 +182,10 @@ export class Bridge {
       const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
       return result.needed ? this.alertOwner(id, result.text) : send(id, result.text);
     };
-    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, readonlySend, guestAnswer, isInternalGroup);
+    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, (message, text) => {
+      const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
+      return result.needed ? this.alertOwner(message.id, result.text, message) : send(message.id, result.text);
+    }, guestAnswer, isInternalGroup);
     this.botPeers = new GroupBots(root, () => this.refreshAccess() ? this.config : undefined, readonlySend,
       guestAnswer || answerGuest, isInternalGroup);
     this.botId = botId; this.agentFactory = agentFactory; this.modelDiscovery = modelDiscovery;
@@ -195,7 +199,7 @@ export class Bridge {
   private async alertOwner(id: string, text: string, m?: ChatMessage) {
     const target = this.refreshAccess() && escalationTarget(this.config, m?.privateChat ? m.owner : undefined);
     if (target && this.sendMarkdown) {
-      try { return await this.sendMarkdown(id, text, [target]); }
+      try { return await this.sendMarkdown(id, text, [target], m ? { chat: m.chat, group: m.privateChat === false } : undefined); }
       catch { /* Preserve the question if the platform rejects the mention. */ }
     }
     return this.send(id, text);
@@ -624,7 +628,8 @@ export class Bridge {
       // A clarification is not the requested final report. Hold other recipients until completion.
       const notifyIds = authorized && !result.needed ? decision?.notifyIds : undefined;
       if (text.trim() && target) await this.alertOwner(m.id, text, m);
-      else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
+      else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds,
+        { chat: m.chat, group: m.privateChat === false });
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
       if (authorized && !result.needed && plan && text.trim()) {
         if (plan.current.length) {
@@ -687,7 +692,8 @@ export async function startBridge(root: string, config: RuntimeConfig) {
     workingReaction: createWorkingReaction(client.im.v1.messageReaction),
     sendVideo: createVideoReply(client.im.v1.file, client.im.v1.message),
     sendImage: createImageReply(client.im.v1.image, client.im.v1.message),
-    sendMarkdown: createMarkdownReply(client.im.v1.message), send: async (id, text) => {
+    sendMarkdown: createMarkdownReply(client.im.v1.message,
+      createGroupMentionResolver(client.im.v1.chat, client.im.v1.chatMembers)), send: async (id, text) => {
     const result = await client.im.v1.message.reply({ path: { message_id: id }, data: {
       msg_type: 'text', content: JSON.stringify({ text }),
     } });

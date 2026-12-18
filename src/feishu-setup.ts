@@ -100,10 +100,10 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   const checkpoint = path.join(home, '.local', 'share', APP_ID, 'feishu', checkpointName);
   const previousCheckpoint = fs.lstatSync(checkpoint, { throwIfNoEntry: false }) ? checkpoint
     : path.join(home, '.local', 'share', LEGACY_APP_ID, 'feishu', checkpointName);
-  const baseRevision = 'bot-websocket-message-card-scopes-v2';
-  const groupRevision = 'bot-websocket-message-card-group-scopes-v3';
-  const botRevision = 'bot-websocket-message-card-bot-mention-scopes-v1';
-  const groupBotRevision = 'bot-websocket-message-card-group-bot-mention-scopes-v1';
+  const baseRevision = 'bot-websocket-message-card-mention-scopes-v3';
+  const groupRevision = 'bot-websocket-message-card-group-mention-scopes-v4';
+  const botRevision = 'bot-websocket-message-card-bot-mention-scopes-v2';
+  const groupBotRevision = 'bot-websocket-message-card-group-bot-mention-scopes-v2';
   const revision = includeBotMentions ? (listenGroups ? groupBotRevision : botRevision)
     : (listenGroups ? groupRevision : baseRevision);
   let saved: { revision?: string; versionId?: string } | undefined;
@@ -111,8 +111,8 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   // A normal redeploy must not submit another app release just for optional screenshots.
   const compatible = includeBotMentions
     ? new Set(listenGroups ? [groupBotRevision] : [botRevision, groupBotRevision])
-    : new Set(listenGroups ? [groupRevision, 'bot-websocket-message-card-group-scopes-v2', groupBotRevision]
-      : [baseRevision, 'bot-websocket-message-card-scopes-v1', groupRevision, botRevision, groupBotRevision]);
+    : new Set(listenGroups ? [groupRevision, groupBotRevision]
+      : [baseRevision, groupRevision, botRevision, groupBotRevision]);
   if (saved?.versionId && saved.revision && compatible.has(saved.revision)) {
     if (await readOnline() !== saved.versionId) throw pending();
     return;
@@ -121,6 +121,7 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   check(await api.applicationConfig.patch({ path: appPath, data: {
     scope: { add_scopes: [...[
       'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:resource',
+      'im:chat:read', 'im:chat.members:read',
       ...(listenGroups ? ['im:message.group_msg'] : []),
       ...(includeBotMentions ? ['im:message.group_at_msg.include_bot:readonly'] : []),
     ].map(scope_name => ({ scope_name, token_type: 'tenant' as const })),
@@ -131,8 +132,8 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   const published = await api.applicationPublish.create({ path: appPath, data: {
     mobile_default_ability: 'bot', pc_default_ability: 'bot', remark: 'Feishu AI Bot 初始化',
     changelog: includeBotMentions
-      ? '增加仅接收其他机器人明确 @ 当前机器人的消息权限，用于受控只读协作。'
-      : '配置 Feishu AI Bot 机器人能力、消息与图片上传权限、长连接消息事件和模型选择卡片回调。',
+      ? '配置消息与媒体资源、小群真实 @、其他机器人明确 @ 后的受控只读协作权限。'
+      : '配置 Feishu AI Bot 机器人能力、消息与媒体资源、小群真实 @、长连接消息事件和模型选择卡片回调。',
   } });
   check(published);
   if (!published.data?.version_id) throw new Error('飞书发布接口没有返回版本 ID，无法确认应用上线');

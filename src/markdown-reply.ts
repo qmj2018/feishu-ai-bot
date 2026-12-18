@@ -1,4 +1,5 @@
 import type { Client } from '@larksuiteoapi/node-sdk';
+import { sanitizeFeishuAtMarkup, type GroupMentionResolver } from './mention-reply.js';
 
 interface Fence { marker: string; opening: string }
 const encodedBytes = (text: string) => Buffer.byteLength(JSON.stringify(text), 'utf8') - 2;
@@ -41,24 +42,30 @@ export function splitMarkdown(text: string, maxBytes = 18_000): string[] {
     }
     // A single oversized line must be split; iterate code points so UTF-16
     // surrogate pairs (such as emoji) are never broken.
-    for (const character of line) {
-      if (bytes + encodedBytes(character) + reserve(fence) > maxBytes) flush();
-      append(character);
+    // Mentions are protocol markup. Keep each tag atomic so an oversized line
+    // can never split it into invalid fragments across two Feishu messages.
+    const tokens = line.match(/<at user_id="ou_[A-Za-z0-9_-]+"><\/at>|[\s\S]/gu) || [];
+    for (const token of tokens) {
+      if (bytes + encodedBytes(token) + reserve(fence) > maxBytes) flush();
+      append(token);
     }
   }
   flush();
   return chunks;
 }
 
-export function createMarkdownReply(api: Pick<Client['im']['v1']['message'], 'reply'>) {
-  return async (messageId: string, markdown: string, notifyIds: string[] = []): Promise<void> => {
+export interface MarkdownReplyContext { chat: string; group?: boolean }
+
+export function createMarkdownReply(api: Pick<Client['im']['v1']['message'], 'reply'>, resolveMentions?: GroupMentionResolver) {
+  return async (messageId: string, markdown: string, notifyIds: string[] = [], context?: MarkdownReplyContext): Promise<void> => {
+    const safe = sanitizeFeishuAtMarkup(markdown);
     const recipients = [...new Set(notifyIds)].filter(id => /^ou_[\w-]{1,100}$/.test(id));
-    const tags = recipients.map(user_id => ({ tag: 'at', user_id }));
-    // Only structured mentions from trusted routing logic may trigger a notification.
-    const safe = markdown.replace(/<at(?=[\s>])/gi, '&lt;at');
+    const resolved = context?.group && resolveMentions
+      ? await resolveMentions(context.chat, safe, recipients) : { markdown: safe, notifyIds: recipients };
+    const tags = resolved.notifyIds.map(user_id => ({ tag: 'at', user_id }));
     const budget = Math.min(18_000, 19_800 - Buffer.byteLength(JSON.stringify(tags)));
     let first = true;
-    for (const text of splitMarkdown(safe, budget)) {
+    for (const text of splitMarkdown(resolved.markdown, budget)) {
       // Official post/md rendering supports headings, code blocks, and GFM tables.
       const rows = first && tags.length ? [tags] : [];
       const content = JSON.stringify({ zh_cn: { content: [...rows, [{ tag: 'md', text }]] } });

@@ -75,7 +75,7 @@ export class GroupGuests {
   private grants = new Map<string, Grant>();
   private active = new Map<string, AbortController>();
   constructor(root: string, private config: () => RuntimeConfig | undefined,
-    private send: (id: string, text: string) => Promise<unknown>, private answer: GuestAnswer = answerGuest,
+    private send: (message: ChatMessage, text: string) => Promise<unknown>, private answer: GuestAnswer = answerGuest,
     private internal: (chat: string) => Promise<boolean> = async () => false) {
     this.file = path.join(root, 'group-guests.json');
     if (fs.existsSync(this.file)) this.grants = new Map(Object.entries(JSON.parse(fs.readFileSync(this.file, 'utf8'))));
@@ -109,10 +109,10 @@ export class GroupGuests {
     if (!current || !this.allowed(chat, current)) return;
     const repos = current.group!.guestRepos!;
     if (text.startsWith('/') || text.length > 2000) {
-      await this.send(id, '群成员仅支持只读问答，请直接 @ 我并发送 2000 字以内的问题。'); return;
+      await this.send(message, '群成员仅支持只读问答，请直接 @ 我并发送 2000 字以内的问题。'); return;
     }
     if (this.active.has(chat) || this.active.size >= 3) {
-      await this.send(id, '正在回答其他问题，请稍后再试。'); return;
+      await this.send(message, '正在回答其他问题，请稍后再试。'); return;
     }
     const controller = new AbortController();
     this.active.set(chat, controller);
@@ -123,7 +123,7 @@ export class GroupGuests {
       if (controller.signal.aborted || !await this.internal(chat)) return;
       const latest = this.config();
       if (!controller.signal.aborted && latest && this.allowed(chat, latest)
-        && JSON.stringify(latest.group?.guestRepos) === JSON.stringify(repos)) await this.send(id, result);
+        && JSON.stringify(latest.group?.guestRepos) === JSON.stringify(repos)) await this.send(message, result);
     } finally { this.active.delete(chat); }
   }
   close() { for (const pending of this.active.values()) pending.abort(); }

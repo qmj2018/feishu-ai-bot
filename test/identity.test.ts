@@ -90,17 +90,26 @@ test('legacy workspaces preserve local edits and metadata while new workspaces u
   assert.throws(() => prepareWorkspace(options), /元数据无效/);
 });
 
-test('legacy publication checkpoints prevent duplicate application publishing after a rename', async t => {
+test('legacy publication checkpoints are upgraded once when new mention scopes require a release', async t => {
   const directory = home(t), appId = 'cli_pending';
   const checkpoint = path.join(directory, '.local', 'share', LEGACY_APP_ID, 'feishu', `feishu-${appId}.json`);
   fs.mkdirSync(path.dirname(checkpoint), { recursive: true });
   const original = JSON.stringify({ revision: 'bot-websocket-message-card-scopes-v1', versionId: 'existing' });
   fs.writeFileSync(checkpoint, original, { mode: 0o600 });
-  const unexpected = async () => { throw new Error('must not republish'); };
-  const api: any = { applicationAbility: { patch: unexpected }, applicationConfig: { patch: unexpected }, applicationPublish: { create: unexpected } };
+  const calls: string[] = [];
+  const api: any = {
+    applicationAbility: { patch: async () => { calls.push('ability'); return { code: 0 }; } },
+    applicationConfig: { patch: async () => { calls.push('config'); return { code: 0 }; } },
+    applicationPublish: { create: async () => { calls.push('publish'); return { code: 0, data: { version_id: 'mention-scopes' } }; } },
+  };
   const credentials = { appId, appSecret: 'test-secret', domain: 'feishu' as const };
-  const options = { api, env: { HOME: directory }, readOnlineVersion: async () => 'older' };
-  await assert.rejects(configureFeishuApplication(credentials, options), /等待管理员审核/);
-  await configureFeishuApplication(credentials, { ...options, readOnlineVersion: async () => 'existing' });
+  const options = { api, env: { HOME: directory }, readOnlineVersion: async () => 'mention-scopes' };
+  await configureFeishuApplication(credentials, options);
+  await configureFeishuApplication(credentials, options);
+  assert.deepEqual(calls, ['ability', 'config', 'publish']);
   assert.equal(fs.readFileSync(checkpoint, 'utf8'), original);
+  const current = path.join(directory, '.local', 'share', APP_ID, 'feishu', `feishu-${appId}.json`);
+  assert.deepEqual(JSON.parse(fs.readFileSync(current, 'utf8')), {
+    revision: 'bot-websocket-message-card-mention-scopes-v3', versionId: 'mention-scopes',
+  });
 });
