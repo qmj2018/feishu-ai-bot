@@ -118,6 +118,7 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
 
 export class Bridge {
   lookup?: BridgeOptions['lookup'];
+  private lastMentions = new WeakMap<ActiveSession, { expires: number; people: NonNullable<ChatMessage['mentionCandidates']> }>();
   downloadImage?: BridgeOptions['downloadImage'];
   root: string;
   config: RuntimeConfig;
@@ -540,7 +541,11 @@ export class Bridge {
         ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
         : m.text;
       browser = this.sendImage && browserTurn(task);
-      const plan = this.sendMarkdown && await mentionPlan(m, this.botId, this.lookup);
+      const previous = this.lastMentions.get(saved);
+      this.lastMentions.delete(saved);
+      const plan = this.sendMarkdown && await mentionPlan(m, this.botId, this.lookup,
+        previous && previous.expires > Date.now() ? previous.people : []);
+      if (this.cancelled.has(agent)) return;
       const prompt = (browser?.prompt ?? task) + (plan ? '\n\n' + plan.instructions : '');
       const history = this.inbox.historyContext(m, this.config.group?.listenChats);
       const configuredTask = buildAgentPrompt(history ? history + '\n\n当前用户请求：\n' + prompt : prompt, this.config, saved.cwd);
@@ -562,6 +567,10 @@ export class Bridge {
       if (text.trim() && target) await this.alertOwner(m.id, text, m);
       else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
+      if (authorized && !result.needed && plan?.current.length && text.trim()) {
+        const people = notifyIds?.length ? plan.current.filter(person => notifyIds.includes(person.id)) : plan.current;
+        this.lastMentions.set(saved, { expires: Date.now() + 10 * 60_000, people });
+      }
       const sendImage = this.sendImage;
       const current = agent;
       const allowed = () => !this.cancelled.has(current) && this.refreshAccess() && !!this.config.feishu?.allowedUsers?.includes(m.owner);

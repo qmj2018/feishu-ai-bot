@@ -106,3 +106,42 @@ test('a conversational request can mention the quoted author via native post wit
   await Promise.all([...bridge.queues.values()].map(q => q.chain));
   assert.deepEqual(posts, [[[{ tag: 'at', user_id: 'ou_author' }], [{ tag: 'md', text: '处理好了。' }]]]);
 });
+
+test('direct assignments select the actor, not the subject, even without model metadata', () => {
+  for (const request of ['艾特 @_user_1 查看当前执行的任务状态', '通知 @_user_1 看进度',
+    '告诉 @_user_1 今天提交', '让 @_user_1 检查 @_user_2 的代码', '帮我问下 @_user_1 现在方便吗']) {
+    assert.deepEqual(parse(request).notifyIds, ['ou_a'], request);
+  }
+  for (const request of ['不要让 @_user_1 处理', '别告诉 @_user_1', '“通知 @_user_1”是什么意思',
+    '看看 @_user_1 的任务状态', '请 @_user_1 的同事处理']) assert.equal(parse(request).notifyIds, undefined);
+});
+
+test('task assignment and one follow-up send native mentions scoped to the same session', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mention-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const posts = [], prompts = [];
+  const bridge = new Bridge({ root, botId: 'ou_bot', config: { ...config, project: { workspaceMode: 'project-directory', path: root } },
+    send: async () => {}, sendMarkdown: createMarkdownReply({ reply: async payload => {
+      posts.push(JSON.parse(payload.data.content).zh_cn.content); return { code: 0 };
+    } }),
+    agentFactory: async options => ({ sessionId: 'test', close() {}, async cancel() {}, async setModel() {},
+      async prompt(prompt) {
+        prompts.push(prompt);
+        const key = prompt.match(/MENTION:(\w+):/)?.[1];
+        const answer = key ? '[[MENTION:' + key + ':1]]\n请检查任务进度并回复。' : '请指明执行人。';
+        options.onText(answer);
+        return { stopReason: 'end_turn' };
+      } }),
+  });
+  const messages = ['这件事交由 @_user_1 跟进，涉及 @_user_2 的代码', '再让他查一下', '再让他查一下', '再让他查一下'];
+  for (const [i, request] of messages.entries()) {
+    bridge.handle(event(request, { message_id: 'task-' + i, chat_id: i === 1 ? 'other' : 'group' }));
+    await Promise.all([...bridge.queues.values()].map(q => q.chain));
+  }
+  assert.match(prompts[0], /实际收件人或执行人/);
+  assert.match(prompts[2], /上一轮的本条第1个提及/);
+  assert.doesNotMatch(prompts[2], /第2个提及/);
+  assert.deepEqual(posts.map(post => post.flat().filter(tag => tag.tag === 'at').map(tag => tag.user_id)),
+    [['ou_a'], [], ['ou_a'], []]);
+  assert.equal(posts[0][1][0].text, '请检查任务进度并回复。');
+});
