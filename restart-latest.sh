@@ -19,6 +19,7 @@ slug="${FEISHU_AI_BOT_SLUG:-codex-devbox}"
 release_root="${FEISHU_AI_BOT_RELEASE_ROOT:-${HOME:?HOME is required}/.local/share/feishu-ai-bot}"
 timeout_seconds=60
 prepare_only=false
+local_head=false
 
 usage() {
   cat <<'EOF'
@@ -31,6 +32,7 @@ Options:
   --release-root <path>  Parent directory for immutable cutover releases
   --timeout <seconds>    Ready-check timeout, 1-600 (default: 60)
   --prepare-only         Build and verify the release without touching systemd
+  --local-head           Deploy the clean current HEAD without fetch or rebase
   -h, --help             Show this help
 
 The current branch must be clean. After fetch, it is rebased onto origin/HEAD;
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     --release-root) [[ $# -ge 2 ]] || { echo '--release-root requires a value' >&2; exit 2; }; release_root="$2"; shift 2 ;;
     --timeout) [[ $# -ge 2 ]] || { echo '--timeout requires a value' >&2; exit 2; }; timeout_seconds="$2"; shift 2 ;;
     --prepare-only) prepare_only=true; shift ;;
+    --local-head) local_head=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -67,28 +70,34 @@ git -C "$restart_script_dir" rev-parse --is-inside-work-tree >/dev/null
 branch="$(git -C "$restart_script_dir" symbolic-ref --quiet --short HEAD)" \
   || { echo 'Detached HEAD cannot be rebased safely.' >&2; exit 1; }
 head_before="$(git -C "$restart_script_dir" rev-parse --verify HEAD)"
-remote_url="$(git -C "$restart_script_dir" remote get-url origin)"
-[[ -n "$remote_url" ]] || { echo 'The origin remote is missing.' >&2; exit 1; }
-echo 'Fetching the latest origin default branch.'
-git -C "$restart_script_dir" fetch --prune origin
-remote_ref="$(git -C "$restart_script_dir" symbolic-ref --quiet refs/remotes/origin/HEAD)" \
-  || { echo 'origin/HEAD is not configured; refusing to guess a deployment branch.' >&2; exit 1; }
-[[ "$remote_ref" == refs/remotes/origin/* && "$remote_ref" != refs/remotes/origin/HEAD ]] \
-  || { echo 'origin/HEAD does not resolve to a safe remote-tracking branch.' >&2; exit 1; }
-committer_name="$(git -C "$restart_script_dir" log -1 --format=%an HEAD)"
-committer_email="$(git -C "$restart_script_dir" log -1 --format=%ae HEAD)"
-if ! git -C "$restart_script_dir" -c user.name="$committer_name" -c user.email="$committer_email" rebase "$remote_ref"; then
-  git -C "$restart_script_dir" rebase --abort >/dev/null 2>&1 || true
-  restored="$(git -C "$restart_script_dir" rev-parse --verify HEAD 2>/dev/null || true)"
-  [[ "$restored" == "$head_before" ]] \
-    || echo "Rebase abort did not restore $branch to its original commit; inspect the worktree before retrying." >&2
-  echo "Rebase onto $remote_ref failed or conflicted; the service was not restarted." >&2
-  exit 1
+if [[ "$local_head" == true ]]; then
+  echo "Using clean local branch $branch at $head_before without fetch or rebase."
+else
+  remote_url="$(git -C "$restart_script_dir" remote get-url origin)"
+  [[ -n "$remote_url" ]] || { echo 'The origin remote is missing.' >&2; exit 1; }
+  echo 'Fetching the latest origin default branch.'
+  git -C "$restart_script_dir" fetch --prune origin
+  remote_ref="$(git -C "$restart_script_dir" symbolic-ref --quiet refs/remotes/origin/HEAD)" \
+    || { echo 'origin/HEAD is not configured; refusing to guess a deployment branch.' >&2; exit 1; }
+  [[ "$remote_ref" == refs/remotes/origin/* && "$remote_ref" != refs/remotes/origin/HEAD ]] \
+    || { echo 'origin/HEAD does not resolve to a safe remote-tracking branch.' >&2; exit 1; }
+  committer_name="$(git -C "$restart_script_dir" log -1 --format=%an HEAD)"
+  committer_email="$(git -C "$restart_script_dir" log -1 --format=%ae HEAD)"
+  if ! git -C "$restart_script_dir" -c user.name="$committer_name" -c user.email="$committer_email" rebase "$remote_ref"; then
+    git -C "$restart_script_dir" rebase --abort >/dev/null 2>&1 || true
+    restored="$(git -C "$restart_script_dir" rev-parse --verify HEAD 2>/dev/null || true)"
+    [[ "$restored" == "$head_before" ]] \
+      || echo "Rebase abort did not restore $branch to its original commit; inspect the worktree before retrying." >&2
+    echo "Rebase onto $remote_ref failed or conflicted; the service was not restarted." >&2
+    exit 1
+  fi
 fi
 [[ -z "$(git -C "$restart_script_dir" status --porcelain --untracked-files=normal)" ]] \
   || { echo 'The rebased working tree is not clean; refusing to restart.' >&2; exit 1; }
-git -C "$restart_script_dir" merge-base --is-ancestor "$remote_ref" HEAD \
-  || { echo "The rebased branch does not contain $remote_ref; refusing to restart." >&2; exit 1; }
+if [[ "$local_head" != true ]]; then
+  git -C "$restart_script_dir" merge-base --is-ancestor "$remote_ref" HEAD \
+    || { echo "The rebased branch does not contain $remote_ref; refusing to restart." >&2; exit 1; }
+fi
 commit="$(git -C "$restart_script_dir" rev-parse --verify HEAD)"
 [[ "$commit" =~ ^[a-f0-9]{40,64}$ ]] || { echo 'Unable to resolve a deployment commit.' >&2; exit 1; }
 short_commit="${commit:0:7}"

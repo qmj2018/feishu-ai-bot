@@ -87,6 +87,17 @@ test('prepare-only rebases the clean local branch and builds its resulting HEAD 
   assert.equal(fs.readFileSync(path.join(f.releaseRoot, cutovers[0], 'release/local-change.txt'), 'utf8'), 'local branch content\n');
 });
 
+test('local-head mode builds the clean current commit without accessing origin', t => {
+  const f = fixture(t);
+  command('git', ['remote', 'remove', 'origin'], f.checkout);
+  const commit = command('git', ['rev-parse', 'HEAD'], f.checkout).stdout.trim();
+  const result = command('bash', ['./restart-latest.sh', '--local-head', '--prepare-only', '--release-root', f.releaseRoot], f.checkout, f.env);
+  assert.match(result.stdout, /without fetch or rebase/);
+  const cutover = fs.readdirSync(f.releaseRoot)[0];
+  assert.equal(fs.readFileSync(path.join(f.releaseRoot, cutover, 'release/SOURCE_COMMIT'), 'utf8').trim(), commit);
+  assert.equal(fs.existsSync(f.env.SYSTEMCTL_LOG), false);
+});
+
 test('rebase conflicts abort cleanly and never touch systemd', t => {
   const f = fixture(t, { conflict: true });
   const original = command('git', ['rev-parse', 'HEAD'], f.checkout).stdout.trim();
