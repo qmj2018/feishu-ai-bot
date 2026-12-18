@@ -12,7 +12,7 @@ export const CHAT_HELP = `帮助与操作
 /cancel · 停止当前任务（不清空排队任务）
 
 /help all · 更多用法，包含审批和忙碌选择
-群聊请先 @ 机器人。白名单用户可用 /group-access on 或 off 管理本群只读问答。`;
+群聊请先 @ 机器人。白名单用户可用 /group-access 管理成员只读问答，用 /bot-access 管理机器人只读协作。`;
 
 export const CHAT_HELP_DETAILS = `飞书机器人指令
 
@@ -57,6 +57,7 @@ full-access 也可写成 agent-full-access。权限设置按会话保存，切�
 
 使用说明
 群聊需要 @ 机器人，指令仅对白名单用户生效。每会话最多 3 条运行中/排队任务，全局最多 4 个活跃会话。
+/bot-access on 并真实 @ 指定机器人：允许它在本内部群明确 @ 当前机器人后发起只读问答；/bot-access off 关闭。
 任务执行上限 2 小时，执行中每 5 分钟提醒一次。超时后会保留会话和已有文件修改；切回原会话发送“继续”即可续接，不要用 /new 恢复旧上下文。`;
 
 export type HelpPage = 'main' | 'sessions' | 'permissions' | 'details';

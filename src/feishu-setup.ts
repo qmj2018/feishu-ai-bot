@@ -79,9 +79,9 @@ export async function validateFeishuCredentials(credentials: FeishuCredentials) 
 }
 
 export async function configureFeishuApplication(credentials: FeishuCredentials,
-  { api: providedApi, readOnlineVersion: providedRead, env = process.env, listenGroups = false }: {
+  { api: providedApi, readOnlineVersion: providedRead, env = process.env, listenGroups = false, includeBotMentions = false }: {
     api?: Awaited<ReturnType<typeof feishuClient>>['application']['v7'];
-    readOnlineVersion?: () => Promise<string | undefined>; env?: Environment; listenGroups?: boolean;
+    readOnlineVersion?: () => Promise<string | undefined>; env?: Environment; listenGroups?: boolean; includeBotMentions?: boolean;
   } = {}) {
   if (!/^cli_[a-zA-Z0-9_-]+$/.test(credentials.appId)) throw new Error('App ID 无效');
   const client = !providedApi || !providedRead ? await feishuClient(credentials) : undefined;
@@ -100,12 +100,20 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   const checkpoint = path.join(home, '.local', 'share', APP_ID, 'feishu', checkpointName);
   const previousCheckpoint = fs.lstatSync(checkpoint, { throwIfNoEntry: false }) ? checkpoint
     : path.join(home, '.local', 'share', LEGACY_APP_ID, 'feishu', checkpointName);
-  const revision = listenGroups ? 'bot-websocket-message-card-group-scopes-v3' : 'bot-websocket-message-card-scopes-v2';
+  const baseRevision = 'bot-websocket-message-card-scopes-v2';
+  const groupRevision = 'bot-websocket-message-card-group-scopes-v3';
+  const botRevision = 'bot-websocket-message-card-bot-mention-scopes-v1';
+  const groupBotRevision = 'bot-websocket-message-card-group-bot-mention-scopes-v1';
+  const revision = includeBotMentions ? (listenGroups ? groupBotRevision : botRevision)
+    : (listenGroups ? groupRevision : baseRevision);
   let saved: { revision?: string; versionId?: string } | undefined;
   try { saved = JSON.parse(privateFile(previousCheckpoint).toString()); } catch {}
   // A normal redeploy must not submit another app release just for optional screenshots.
-  const previousRevision = listenGroups ? 'bot-websocket-message-card-group-scopes-v2' : 'bot-websocket-message-card-scopes-v1';
-  if (saved?.versionId && (saved.revision === revision || saved.revision === previousRevision)) {
+  const compatible = includeBotMentions
+    ? new Set(listenGroups ? [groupBotRevision] : [botRevision, groupBotRevision])
+    : new Set(listenGroups ? [groupRevision, 'bot-websocket-message-card-group-scopes-v2', groupBotRevision]
+      : [baseRevision, 'bot-websocket-message-card-scopes-v1', groupRevision, botRevision, groupBotRevision]);
+  if (saved?.versionId && saved.revision && compatible.has(saved.revision)) {
     if (await readOnline() !== saved.versionId) throw pending();
     return;
   }
@@ -114,6 +122,7 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
     scope: { add_scopes: [...[
       'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:resource',
       ...(listenGroups ? ['im:message.group_msg'] : []),
+      ...(includeBotMentions ? ['im:message.group_at_msg.include_bot:readonly'] : []),
     ].map(scope_name => ({ scope_name, token_type: 'tenant' as const })),
     { scope_name: 'contact:user.base:readonly', token_type: 'user' }] },
     event: { subscription_type: 'websocket', add_events: ['im.message.receive_v1'] },
@@ -121,7 +130,9 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   } }));
   const published = await api.applicationPublish.create({ path: appPath, data: {
     mobile_default_ability: 'bot', pc_default_ability: 'bot', remark: 'Feishu AI Bot 初始化',
-    changelog: '配置 Feishu AI Bot 机器人能力、消息与图片上传权限、长连接消息事件和模型选择卡片回调。',
+    changelog: includeBotMentions
+      ? '增加仅接收其他机器人明确 @ 当前机器人的消息权限，用于受控只读协作。'
+      : '配置 Feishu AI Bot 机器人能力、消息与图片上传权限、长连接消息事件和模型选择卡片回调。',
   } });
   check(published);
   if (!published.data?.version_id) throw new Error('飞书发布接口没有返回版本 ID，无法确认应用上线');

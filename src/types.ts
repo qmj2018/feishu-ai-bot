@@ -118,7 +118,7 @@ export interface Session {
 export type ActiveSession = Session & Required<Pick<Session, 'provider' | 'models' | 'reasoningEfforts' | 'engineSessions'>>;
 export interface BridgeState { sessions: Record<string, Session>; seen: Record<string, number>; routes?: Record<string, string> }
 export interface FeishuMessageEvent {
-  sender?: { sender_type?: string; sender_id?: { open_id?: string } };
+  sender?: { sender_type?: string; sender_id?: { open_id?: string; app_id?: string; user_id?: string; union_id?: string } };
   message?: { message_id?: string; chat_id?: string; chat_type?: string; message_type?: string; content?: string;
     parent_id?: string; thread_id?: string; root_id?: string; create_time?: string; mentions?: { key: string; name?: string; id?: { open_id?: string } }[] };
 }

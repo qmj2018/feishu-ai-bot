@@ -37,7 +37,8 @@ import { createWorkingReaction, type WorkingReaction } from './working-reaction.
 import { readUsage, formatUsage } from './usage.js';
 import { browserTurn, createImageReply, createVideoReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
-import { GroupGuests } from './group-guest.js';
+import { answerGuest, GroupGuests } from './group-guest.js';
+import { GroupBots } from './group-bot.js';
 import { GroupInbox } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
 import { CHAT_HELP, CHAT_HELP_DETAILS, HelpCards, type HelpPage } from './chat-help.js';
@@ -93,10 +94,18 @@ export function acceptedMessage(data: FeishuMessageEvent, config: RuntimeConfig,
   return mentionedText(data, botId, true);
 }
 
-function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = false): ChatMessage | null {
+function senderIds(data: FeishuMessageEvent) {
+  const ids = data.sender?.sender_id;
+  return [...new Set([ids?.open_id, ids?.app_id, ids?.user_id, ids?.union_id]
+    .filter((id): id is string => typeof id === 'string' && /^(?:ou|cli|on|u)_[A-Za-z0-9_-]{1,100}$/.test(id)))];
+}
+
+function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = false, senderKind: 'user' | 'bot' = 'user'): ChatMessage | null {
   const { message: m, sender } = data;
-  const owner = sender?.sender_id?.open_id;
-  if (!owner || !m?.message_id || !m.chat_id || sender?.sender_type !== 'user') return null;
+  const ids = senderIds(data);
+  const owner = senderKind === 'user' ? sender?.sender_id?.open_id : ids[0];
+  const kindMatches = senderKind === 'user' ? sender?.sender_type === 'user' : sender?.sender_type === 'app' || sender?.sender_type === 'bot';
+  if (!owner || !m?.message_id || !m.chat_id || !kindMatches) return null;
   if (m.chat_type !== 'p2p' && !(botId && m.mentions?.some(v => v.id?.open_id === botId))) return null;
   const base = { owner, ...(allowImages && m.chat_type === 'group' && m.parent_id ? { parentId: m.parent_id } : {}),
     privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.thread_id || m.root_id || '' };
@@ -117,6 +126,13 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
   } catch { return null; }
 }
 
+function mentionedBot(data: FeishuMessageEvent, botId?: string, appId?: string) {
+  const ids = senderIds(data);
+  if (data.message?.chat_type !== 'group' || !ids.length || ids.includes(botId || '') || ids.includes(appId || '')) return;
+  const message = mentionedText(data, botId, false, 'bot');
+  return message ? { message, ids } : undefined;
+}
+
 export class Bridge {
   lookup?: BridgeOptions['lookup'];
   private lastMentions = new WeakMap<ActiveSession, { expires: number; people: NonNullable<ChatMessage['mentionCandidates']>;
@@ -135,6 +151,7 @@ export class Bridge {
   loadConfig?: () => RuntimeConfig;
   inbox: GroupInbox;
   guests: GroupGuests;
+  botPeers: GroupBots;
   isInternalGroup: (chat: string) => Promise<boolean>;
   usagePending = new Set<string>();
   botId?: string;
@@ -160,10 +177,13 @@ export class Bridge {
     this.loadConfig = loadConfig;
     this.inbox = new GroupInbox(root);
     this.isInternalGroup = isInternalGroup;
-    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, (id, text) => {
+    const readonlySend = (id: string, text: string) => {
       const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
       return result.needed ? this.alertOwner(id, result.text) : send(id, result.text);
-    }, guestAnswer, isInternalGroup);
+    };
+    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, readonlySend, guestAnswer, isInternalGroup);
+    this.botPeers = new GroupBots(root, () => this.refreshAccess() ? this.config : undefined, readonlySend,
+      guestAnswer || answerGuest, isInternalGroup);
     this.botId = botId; this.agentFactory = agentFactory; this.modelDiscovery = modelDiscovery;
     this.modelCards = new ModelCards();
     this.broker = new ApprovalBroker();
@@ -181,6 +201,14 @@ export class Bridge {
     return this.send(id, text);
   }
   persist() { saveJson(this.stateFile, this.state); }
+  private rememberMessage(id: string) {
+    if (this.state.seen[id]) return false;
+    this.state.seen[id] = Date.now();
+    const cutoff = Date.now() - 168 * 3600_000;
+    this.state.seen = Object.fromEntries(Object.entries(this.state.seen).filter(([, date]) => date > cutoff).slice(-10000));
+    this.persist(); // Persist before queuing: never automatically replay side effects.
+    return true;
+  }
   refreshAccess() {
     if (!this.loadConfig) return true;
     try {
@@ -200,19 +228,23 @@ export class Bridge {
     catch { console.error('群消息缓存写入失败，请检查本地目录权限。'); }
     const trusted = acceptedMessage(data, this.config, this.botId);
     const group = data.message?.chat_type === 'group';
+    const bot = group ? mentionedBot(data, this.botId, this.config.feishu?.appId) : undefined;
+    const botAllowed = !!bot && this.botPeers.allowed(bot.message.chat, bot.ids, this.config);
     const m = trusted || (group && this.guests.allowed(data.message?.chat_id || '', this.config)
-      ? mentionedText(data, this.botId) : null);
-    if (!m || this.state.seen[m.id]) return;
-    this.state.seen[m.id] = Date.now();
-    const cutoff = Date.now() - 168 * 3600_000;
-    this.state.seen = Object.fromEntries(Object.entries(this.state.seen).filter(([, date]) => date > cutoff).slice(-10000));
-    this.persist(); // Persist before queuing: never automatically replay side effects.
+      ? mentionedText(data, this.botId) : null) || (botAllowed ? bot!.message : null);
+    if (bot && !botAllowed) { this.rememberMessage(bot.message.id); return; }
+    if (!m || !this.rememberMessage(m.id)) return;
     if (!trusted) {
-      void this.guests.ask(m).catch(() => console.error('群内只读问答失败'));
+      if (bot) void this.botPeers.ask(m, bot.ids).catch(() => console.error('机器人协作问答失败'));
+      else void this.guests.ask(m).catch(() => console.error('群内只读问答失败'));
       return;
     }
     if (group && /^\/group-access(?:\s|$)/.test(m.text)) {
       void this.groupAccess(m, data.message?.create_time).catch(() => console.error('群授权操作失败'));
+      return;
+    }
+    if (group && /^\/bot-access(?:\s|$)/.test(m.text)) {
+      void this.botAccess(m).catch(() => console.error('机器人协作授权操作失败'));
       return;
     }
     this.dispatch(m);
@@ -227,6 +259,29 @@ export class Bridge {
       this.guests.membership({ chat_id: m.chat, create_time: time, operator_id: { open_id: m.owner }, external: false }, on);
     }
     await this.send(m.id, this.guests.allowed(m.chat) ? '本群已开启只读问答。' : '本群未开启只读问答。');
+  }
+  private async botAccess(m: ChatMessage) {
+    const match = /^\/bot-access(?:\s+(on|off))?(?:\s+.*)?$/.exec(m.text);
+    if (!match) {
+      await this.send(m.id, '用法：/bot-access on 并通过飞书真实 @ 指定机器人；/bot-access off 可关闭或移除指定机器人。'); return;
+    }
+    const action = match[1];
+    const peers = (m.mentionCandidates || []).filter(peer => peer.id !== this.botId);
+    if (action === 'on') {
+      if (!peers.length) {
+        await this.send(m.id, '请在 /bot-access on 后通过飞书真实 @ 至少一个机器人，手打姓名不会授权。'); return;
+      }
+      if (!await this.isInternalGroup(m.chat)) {
+        await this.send(m.id, '仅可在已核实的内部群开启机器人协作。'); return;
+      }
+      this.botPeers.update(m.chat, m.owner, peers, true);
+    } else if (action === 'off') this.botPeers.update(m.chat, m.owner, peers, false);
+    else {
+      const names = this.botPeers.peers(m.chat).map(peer => peer.name);
+      await this.send(m.id, names.length ? `本群已允许 ${names.length} 个机器人发起只读协作：${names.join('、')}` : '本群未开启机器人协作。'); return;
+    }
+    const names = this.botPeers.peers(m.chat).map(peer => peer.name);
+    await this.send(m.id, names.length ? `本群机器人协作已开启，当前允许：${names.join('、')}` : '本群机器人协作已关闭。');
   }
   dispatch(m: ChatMessage) {
     const reply = (text: string) => this.send(m.id, text);
@@ -603,7 +658,7 @@ export class Bridge {
       }
     }
   }
-  close() { this.guests.close(); for (const agent of this.active.values()) agent.close(); for (const token of this.broker.pending.keys()) this.broker.finish(token); }
+  close() { this.guests.close(); this.botPeers.close(); for (const agent of this.active.values()) agent.close(); for (const token of this.broker.pending.keys()) this.broker.finish(token); }
 }
 
 export async function startBridge(root: string, config: RuntimeConfig) {
@@ -648,7 +703,10 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   const ws = new lark.WSClient(options);
   await ws.start({ eventDispatcher: new lark.EventDispatcher({}).register({
     'im.chat.member.bot.added_v1': data => bridge.guests.membership(data, true),
-    'im.chat.member.bot.deleted_v1': data => bridge.guests.membership(data, false),
+    'im.chat.member.bot.deleted_v1': data => {
+      bridge.guests.membership(data, false);
+      if (data.chat_id) bridge.botPeers.update(data.chat_id, '', [], false);
+    },
     'im.message.receive_v1': data => { bridge.handle(data as FeishuMessageEvent); },
     'card.action.trigger': (data: CardCallback) => bridge.handleCard(data as CardCallback),
   }) });

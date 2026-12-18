@@ -149,6 +149,20 @@ node dist/bin/feishu-ai-bot.js run --slug my-bot
 
 群授权不会把成员加入个人白名单。访客不能私聊派任务、审批、切换模型或执行命令。每次问答独立运行，使用机器人的 Codex 额度。模型只能根据问题和本机最近同步的 `origin/HEAD` 源码片段作答，不加载个人会话或本地未提交改动。可附上接口名、函数名等关键词帮助定位。每群同时处理 1 个问题，最多 3 个群并发。
 
+### 群内机器人协作
+
+机器人协作与普通成员授权相互独立。先为飞书应用申请只接收其他机器人明确 @ 的权限：
+
+```bash
+./bin/feishu-ai-bot peers authorize --slug my-bot
+```
+
+发布版本生效后，白名单用户在已核实的内部群中发送 `/bot-access on`，并通过飞书真实 @ 需要放行的机器人。手打姓名或转发历史消息不能授权。`/bot-access` 查看当前状态，`/bot-access off` 关闭本群全部机器人协作；在 `off` 后真实 @ 某个机器人时仅移除该机器人。
+
+只有白名单内机器人明确 @ 当前机器人的群消息才会进入独立只读问答。它不能执行命令、进入个人会话、申请审批、使用浏览器或访问本地未提交内容；回复也不会 @ 原机器人，从协议上终止自动往返。系统按消息 ID 去重，每群同时处理一个机器人请求，同一机器人每分钟最多三次。机器人退出群、负责人失去白名单资格、源码范围清空或群变成外部群时都会失效。
+
+所需飞书权限为 `im:message.group_at_msg.include_bot:readonly`；普通的 `im:message.group_at_msg:readonly` 只投递用户消息，无法接收其他机器人消息。
+
 ### 用户与群监听管理
 
 任务权限由用户白名单统一控制。将机器人加入群后，白名单用户 @ 它即可派任务，
@@ -167,6 +181,9 @@ node dist/bin/feishu-ai-bot.js run --slug my-bot
 
 # 首次群监听需要敏感权限 im:message.group_msg；此命令配置并提交发布
 ./bin/feishu-ai-bot groups authorize --slug my-bot
+
+# 首次机器人协作需要接收其他机器人明确 @ 的权限；此命令配置并提交发布
+./bin/feishu-ai-bot peers authorize --slug my-bot
 
 # 查看该群最近收到的消息，最多 100 条
 ./bin/feishu-ai-bot groups messages oc_group_a --limit 20 --slug my-bot

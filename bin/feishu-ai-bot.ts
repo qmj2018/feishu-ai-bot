@@ -78,6 +78,7 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
   feishu-ai-bot groups list|add|remove [oc_chat_id ...] [--slug <slug>] [--json]
   feishu-ai-bot groups messages <oc_chat_id> [--limit <1-100>] [--slug <slug>] [--json]
   feishu-ai-bot groups authorize [--slug <slug>]
+  feishu-ai-bot peers authorize [--slug <slug>]
   feishu-ai-bot service render [--slug <slug>]
   feishu-ai-bot service render-supervisor [--slug <slug>]
   feishu-ai-bot service install [--slug <slug>] [--enable-now] [--model <id|auto>] [--proxy-mode <auto|env|direct>] [--timeout <seconds>]
@@ -231,6 +232,17 @@ async function main() {
     return;
   }
   const { slug, projectPath } = common(args);
+  if (command === 'peers') {
+    if (args[0] !== 'authorize' || args.some((value, index) => index > 0 && value !== '--json' && value !== '--slug' && args[index - 1] !== '--slug'))
+      throw new Error('用法: peers authorize [--slug <slug>]');
+    const { config } = accessConfig(slug);
+    assertCredentials(config);
+    await configureFeishuApplication({ appId: config.feishu.appId, appSecret: config.feishu.appSecret,
+      domain: config.feishu.domain === 'lark' ? 'lark' : 'feishu' }, {
+      listenGroups: !!config.group?.listenChats?.length, includeBotMentions: true,
+    });
+    writeResult({ slug, status: 'published', permission: 'im:message.group_at_msg.include_bot:readonly' }, true); return;
+  }
   if (command === 'users' || command === 'groups') {
     const action = args[0] || 'list';
     const ids: string[] = [];

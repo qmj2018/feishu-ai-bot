@@ -103,6 +103,20 @@ test('group-wide message permission is opt-in and submitted through the normal p
   assert.ok(configs[0].data.scope.add_scopes.some(scope => scope.scope_name === 'im:message.group_msg' && scope.token_type === 'tenant'));
   assert.equal(configs[0].data.visibility, undefined);
 });
+test('bot mention permission is opt-in and does not request all group messages', async t => {
+  const configs = [];
+  const api: any = {
+    applicationAbility: { patch: async () => ({ code: 0 }) },
+    applicationConfig: { patch: async value => { configs.push(value); return { code: 0 }; } },
+    applicationPublish: { create: async () => ({ code: 0, data: { version_id: 'bot-version' } }) },
+  };
+  await configureFeishuApplication({ appId: 'cli_bots', appSecret: 'secret', domain: 'feishu' }, {
+    api, includeBotMentions: true, env: { HOME: temporary(t) }, readOnlineVersion: async () => 'bot-version',
+  });
+  const scopes = configs[0].data.scope.add_scopes.map(scope => scope.scope_name);
+  assert.ok(scopes.includes('im:message.group_at_msg.include_bot:readonly'));
+  assert.ok(!scopes.includes('im:message.group_msg'));
+});
 test('environment credentials are validated and can be used non-interactively', async t => {
   const f = fixture(t);
   const result = await prepareFeishu({ ...f.options, env: { ...f.env, FEISHU_APP_ID: 'cli_env', FEISHU_APP_SECRET: 'env-secret', FEISHU_ALLOWED_USERS: 'ou_env' } }, f.dependencies);
