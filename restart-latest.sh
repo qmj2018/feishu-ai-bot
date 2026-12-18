@@ -2,7 +2,19 @@
 set -euo pipefail
 umask 077
 
-restart_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${FEISHU_AI_BOT_RESTART_SOURCE_ROOT:-}" ]]; then
+  restart_source_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  restart_runner_copy="$(mktemp "${TMPDIR:-/tmp}/feishu-ai-bot-restart.XXXXXXXX")"
+  cp -- "${BASH_SOURCE[0]}" "$restart_runner_copy"
+  chmod 700 "$restart_runner_copy"
+  exec env FEISHU_AI_BOT_RESTART_SOURCE_ROOT="$restart_source_root" \
+    FEISHU_AI_BOT_RESTART_RUNNER_COPY="$restart_runner_copy" bash "$restart_runner_copy" "$@"
+fi
+
+restart_script_dir="$FEISHU_AI_BOT_RESTART_SOURCE_ROOT"
+restart_runner_copy="${FEISHU_AI_BOT_RESTART_RUNNER_COPY:-}"
+cleanup_runner() { [[ -z "$restart_runner_copy" ]] || rm -f -- "$restart_runner_copy"; }
+trap cleanup_runner EXIT
 slug="${FEISHU_AI_BOT_SLUG:-codex-devbox}"
 release_root="${FEISHU_AI_BOT_RELEASE_ROOT:-${HOME:?HOME is required}/.local/share/feishu-ai-bot}"
 timeout_seconds=60
@@ -10,7 +22,7 @@ prepare_only=false
 
 usage() {
   cat <<'EOF'
-Build, verify, and restart feishu-ai-bot from the latest origin default branch.
+Rebase, verify, and restart feishu-ai-bot from the current local branch.
 
 Usage: ./restart-latest.sh [options]
 
@@ -21,8 +33,9 @@ Options:
   --prepare-only         Build and verify the release without touching systemd
   -h, --help             Show this help
 
-The source is always the commit at origin/HEAD after a successful fetch. Local
-working-tree changes and unpushed branches are intentionally never deployed.
+The current branch must be clean. After fetch, it is rebased onto origin/HEAD;
+conflicts abort the rebase and leave the running service untouched. A clean
+rebase is deployed directly from the resulting local HEAD without requiring a push.
 EOF
 }
 
@@ -49,6 +62,11 @@ source "$restart_script_dir/scripts/bootstrap-system.sh"
 ai_bot_bootstrap_system
 
 git -C "$restart_script_dir" rev-parse --is-inside-work-tree >/dev/null
+[[ -z "$(git -C "$restart_script_dir" status --porcelain --untracked-files=normal)" ]] \
+  || { echo 'The current working tree is not clean; refusing to rebase or restart.' >&2; exit 1; }
+branch="$(git -C "$restart_script_dir" symbolic-ref --quiet --short HEAD)" \
+  || { echo 'Detached HEAD cannot be rebased safely.' >&2; exit 1; }
+head_before="$(git -C "$restart_script_dir" rev-parse --verify HEAD)"
 remote_url="$(git -C "$restart_script_dir" remote get-url origin)"
 [[ -n "$remote_url" ]] || { echo 'The origin remote is missing.' >&2; exit 1; }
 echo 'Fetching the latest origin default branch.'
@@ -57,7 +75,21 @@ remote_ref="$(git -C "$restart_script_dir" symbolic-ref --quiet refs/remotes/ori
   || { echo 'origin/HEAD is not configured; refusing to guess a deployment branch.' >&2; exit 1; }
 [[ "$remote_ref" == refs/remotes/origin/* && "$remote_ref" != refs/remotes/origin/HEAD ]] \
   || { echo 'origin/HEAD does not resolve to a safe remote-tracking branch.' >&2; exit 1; }
-commit="$(git -C "$restart_script_dir" rev-parse --verify "${remote_ref}^{commit}")"
+committer_name="$(git -C "$restart_script_dir" log -1 --format=%an HEAD)"
+committer_email="$(git -C "$restart_script_dir" log -1 --format=%ae HEAD)"
+if ! git -C "$restart_script_dir" -c user.name="$committer_name" -c user.email="$committer_email" rebase "$remote_ref"; then
+  git -C "$restart_script_dir" rebase --abort >/dev/null 2>&1 || true
+  restored="$(git -C "$restart_script_dir" rev-parse --verify HEAD 2>/dev/null || true)"
+  [[ "$restored" == "$head_before" ]] \
+    || echo "Rebase abort did not restore $branch to its original commit; inspect the worktree before retrying." >&2
+  echo "Rebase onto $remote_ref failed or conflicted; the service was not restarted." >&2
+  exit 1
+fi
+[[ -z "$(git -C "$restart_script_dir" status --porcelain --untracked-files=normal)" ]] \
+  || { echo 'The rebased working tree is not clean; refusing to restart.' >&2; exit 1; }
+git -C "$restart_script_dir" merge-base --is-ancestor "$remote_ref" HEAD \
+  || { echo "The rebased branch does not contain $remote_ref; refusing to restart." >&2; exit 1; }
+commit="$(git -C "$restart_script_dir" rev-parse --verify HEAD)"
 [[ "$commit" =~ ^[a-f0-9]{40,64}$ ]] || { echo 'Unable to resolve a deployment commit.' >&2; exit 1; }
 short_commit="${commit:0:7}"
 
@@ -71,12 +103,13 @@ cleanup() {
   local status=$?
   if [[ "$rollback_needed" == true ]]; then rollback; fi
   if [[ "$cleanup_failed_release" == true ]]; then rm -rf -- "$cutover"; fi
+  cleanup_runner
   trap - EXIT
   exit "$status"
 }
 trap cleanup EXIT
 
-echo "Preparing immutable release $short_commit from $remote_ref."
+echo "Preparing immutable release $short_commit from rebased branch $branch."
 git -C "$restart_script_dir" archive --format=tar "$commit" | tar -xf - -C "$release"
 printf '%s\n' "$commit" > "$release/SOURCE_COMMIT"
 npm --prefix "$release" ci --include=dev --registry=https://registry.npmjs.org/

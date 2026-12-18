@@ -32,7 +32,8 @@ cd feishu-ai-bot
 ./restart-latest.sh
 ```
 
-脚本不会使用未提交改动或未推送分支。它会在停止现有服务前完成 fetch、不可变 release 构建和完整校验，
+脚本要求当前工作树干净，先 fetch 并将当前本地分支 rebase 到 `origin/HEAD`；发生冲突会 abort rebase，且不会触碰服务。
+rebase 无冲突后直接从本地 `HEAD` 创建不可变 release，不要求先推送远端。它会在停止现有服务前完成构建和完整校验，
 再通过 systemd drop-in 切换并检查 Runtime；新版本未按时 ready 时自动恢复上一份服务定义。
 脚本只切换已存在的应用代码，不自动申请或发布新增的飞书权限；权限变更仍需单独确认并执行部署流程。
 

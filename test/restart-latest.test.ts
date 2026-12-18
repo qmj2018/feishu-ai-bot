@@ -14,7 +14,7 @@ function command(command: string, args: string[], cwd: string, env = process.env
   return result;
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, { conflict = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'restart-latest-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const checkout = path.join(root, 'checkout');
@@ -30,6 +30,7 @@ function fixture(t: TestContext) {
   fs.chmodSync(path.join(checkout, 'restart-latest.sh'), 0o755);
   fs.writeFileSync(path.join(checkout, 'package.json'), '{"name":"restart-fixture","version":"1.0.0"}\n');
   fs.writeFileSync(path.join(checkout, 'package-lock.json'), '{"name":"restart-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"restart-fixture","version":"1.0.0"}}}\n');
+  fs.writeFileSync(path.join(checkout, 'conflict.txt'), 'base\n');
   fs.writeFileSync(path.join(checkout, 'dist/bin/feishu-runtime.js'), '#!/usr/bin/env node\n');
   fs.writeFileSync(path.join(checkout, 'dist/bin/feishu-ai-bot.js'), `#!/usr/bin/env node
 if (process.argv[2] === 'verify' && process.env.FAIL_VERIFY === '1') process.exit(1);
@@ -51,20 +52,48 @@ exit 0
   command('git', ['remote', 'add', 'origin', origin], checkout);
   command('git', ['push', '-u', 'origin', 'main'], checkout);
   command('git', ['remote', 'set-head', 'origin', '-a'], checkout);
+  const upstream = path.join(root, 'upstream');
+  command('git', ['clone', origin, upstream], root);
+  if (conflict) fs.writeFileSync(path.join(checkout, 'conflict.txt'), 'local\n');
+  else fs.writeFileSync(path.join(checkout, 'local-change.txt'), 'local branch content\n');
+  command('git', ['add', '.'], checkout);
+  command('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'local change'], checkout);
+  if (conflict) fs.writeFileSync(path.join(upstream, 'conflict.txt'), 'remote\n');
+  else fs.writeFileSync(path.join(upstream, 'remote-change.txt'), 'remote main content\n');
+  command('git', ['add', '.'], upstream);
+  command('git', ['-c', 'user.name=Remote', '-c', 'user.email=remote@example.com', 'commit', '-m', 'remote change'], upstream);
+  command('git', ['push', 'origin', 'main'], upstream);
   const env = { ...process.env, HOME: home, SYSTEMCTL_LOG: path.join(root, 'systemctl.log'),
     PATH: [fakeBin, path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter) };
   return { root, checkout, home, env, releaseRoot: path.join(root, 'releases') };
 }
 
-test('prepare-only builds the fetched origin default branch without touching systemd', t => {
+test('prepare-only rebases the clean local branch and builds its resulting HEAD without touching systemd', t => {
   const f = fixture(t);
   const result = command('bash', ['./restart-latest.sh', '--prepare-only', '--release-root', f.releaseRoot], f.checkout, f.env);
   assert.match(result.stdout, /No service changes were made/);
   assert.equal(fs.existsSync(f.env.SYSTEMCTL_LOG), false);
   const cutovers = fs.readdirSync(f.releaseRoot);
   assert.equal(cutovers.length, 1);
-  const commit = command('git', ['rev-parse', 'origin/main'], f.checkout).stdout.trim();
+  const commit = command('git', ['rev-parse', 'HEAD'], f.checkout).stdout.trim();
+  assert.notEqual(commit, command('git', ['rev-parse', 'origin/main'], f.checkout).stdout.trim());
+  command('git', ['merge-base', '--is-ancestor', 'origin/main', 'HEAD'], f.checkout);
   assert.equal(fs.readFileSync(path.join(f.releaseRoot, cutovers[0], 'release/SOURCE_COMMIT'), 'utf8').trim(), commit);
+  assert.equal(fs.readFileSync(path.join(f.releaseRoot, cutovers[0], 'release/local-change.txt'), 'utf8'), 'local branch content\n');
+});
+
+test('rebase conflicts abort cleanly and never touch systemd', t => {
+  const f = fixture(t, { conflict: true });
+  const original = command('git', ['rev-parse', 'HEAD'], f.checkout).stdout.trim();
+  const result = spawnSync('bash', ['./restart-latest.sh', '--prepare-only', '--release-root', f.releaseRoot], {
+    cwd: f.checkout, env: f.env, encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Rebase onto .* failed or conflicted; the service was not restarted/);
+  assert.equal(command('git', ['rev-parse', 'HEAD'], f.checkout).stdout.trim(), original);
+  assert.equal(command('git', ['status', '--porcelain'], f.checkout).stdout, '');
+  assert.equal(fs.existsSync(f.env.SYSTEMCTL_LOG), false);
+  assert.equal(fs.existsSync(f.releaseRoot), false);
 });
 
 test('successful restart installs a high-priority immutable release drop-in', t => {
