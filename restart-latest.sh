@@ -112,8 +112,10 @@ trap cleanup EXIT
 echo "Preparing immutable release $short_commit from rebased branch $branch."
 git -C "$restart_script_dir" archive --format=tar "$commit" | tar -xf - -C "$release"
 printf '%s\n' "$commit" > "$release/SOURCE_COMMIT"
-npm --prefix "$release" ci --include=dev --registry=https://registry.npmjs.org/
-npm --prefix "$release" run verify
+env -u FEISHU_AI_BOT_RESTART_SOURCE_ROOT -u FEISHU_AI_BOT_RESTART_RUNNER_COPY \
+  npm --prefix "$release" ci --include=dev --registry=https://registry.npmjs.org/
+env -u FEISHU_AI_BOT_RESTART_SOURCE_ROOT -u FEISHU_AI_BOT_RESTART_RUNNER_COPY \
+  npm --prefix "$release" run verify
 
 cleanup_failed_release=false
 if [[ "$prepare_only" == true ]]; then

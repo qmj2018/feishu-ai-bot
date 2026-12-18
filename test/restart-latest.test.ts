@@ -37,6 +37,11 @@ if (process.argv[2] === 'verify' && process.env.FAIL_VERIFY === '1') process.exi
 process.stdout.write('{"ok":true,"status":"running"}\\n');
 `);
   fs.writeFileSync(path.join(fakeBin, 'npm'), `#!/usr/bin/env bash
+if [[ "\${1:-}" != --version ]] &&
+   [[ -n "\${FEISHU_AI_BOT_RESTART_SOURCE_ROOT:-}" || -n "\${FEISHU_AI_BOT_RESTART_RUNNER_COPY:-}" ]]; then
+  echo 'restart runner environment leaked into npm' >&2
+  exit 97
+fi
 if [[ "\${1:-}" == --version ]]; then echo 10.9.4; fi
 exit 0
 `, { mode: 0o755 });
