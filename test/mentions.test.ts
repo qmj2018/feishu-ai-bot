@@ -1,3 +1,4 @@
+import { mentionPlan, replyLookup } from '../src/mentions.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,4 +58,51 @@ test('only completed results mention recipients, once, even when Markdown contai
       stopReason === 'end_turn' ? [{ tag: 'at', user_id: 'ou_a' }] : []);
     assert.doesNotMatch(JSON.stringify(posts), /<at /);
   }
+});
+
+test('semantic decision overrides fallback and only accepts current candidate numbers', async () => {
+  assert.deepEqual(parse('艾特问下 @_user_1').notifyIds, ['ou_a']);
+  const plan = await mentionPlan(parse('通知 @_user_1 这句话怎么翻译？ @_user_2'), 'ou_bot');
+  const key = plan.instructions.match(/MENTION:(\w+):/)[1];
+  assert.doesNotMatch(plan.instructions, /ou_a|ou_b/);
+  for (const selection of ['0', '1,3', 'ou_other', 'all']) {
+    assert.deepEqual(plan.parse('[[MENTION:' + key + ':' + selection + ']]\n正文'), { text: '正文', notifyIds: [] });
+  }
+  assert.deepEqual(plan.parse('[[MENTION:stale:1]]\n正文').notifyIds, []);
+  assert.deepEqual(plan.parse('[[MENTION:' + key + ':2,2]]\n正文').notifyIds, ['ou_b']);
+});
+
+test('reply lookup follows only this bot’s result to a same-chat task', async () => {
+  const get = async ({ path: { message_id } }) => ({ data: { items: [{
+    message_id, chat_id: 'group', parent_id: 'original',
+    sender: message_id === 'result' ? { sender_type: 'app', id_type: 'app_id', id: 'app' }
+      : { sender_type: 'user', id_type: 'open_id', id: 'ou_author', sender_name: '李四' },
+  }] } });
+  const lookup = replyLookup({ get }, 'ou_bot', 'app');
+  assert.deepEqual(await lookup('group', 'result'), [{ id: 'ou_author', name: '任务发起人 李四' }]);
+  assert.deepEqual(await lookup('other', 'result'), []);
+  assert.deepEqual(await replyLookup({ get }, 'ou_bot', 'other')('group', 'result'), []);
+});
+
+test('a conversational request can mention the quoted author via native post without leaking metadata', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mention-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const posts = [];
+  const bridge = new Bridge({ root, botId: 'ou_bot', config: { ...config, project: { workspaceMode: 'project-directory', path: root } },
+    lookup: async (chat, parent) => chat === 'group' && parent === 'original' ? [{ id: 'ou_author', name: '任务发起人 李四' }] : [],
+    send: async () => {}, sendMarkdown: createMarkdownReply({ reply: async payload => {
+      posts.push(JSON.parse(payload.data.content).zh_cn.content); return { code: 0 };
+    } }),
+    agentFactory: async options => ({ sessionId: 'test', close() {}, async cancel() {}, async setModel() {},
+      async prompt(prompt) {
+        assert.match(prompt, /任务发起人 李四/);
+        const key = prompt.match(/MENTION:(\w+):/)[1];
+        options.onText('正在处理');
+        options.onText('[[MENTION:' + key + ':2]]\n处理好了。');
+        return { stopReason: 'end_turn' };
+      } }),
+  });
+  bridge.handle(event('跟提任务的人说声搞定啦，别打扰 @_user_1', { parent_id: 'original' }));
+  await Promise.all([...bridge.queues.values()].map(q => q.chain));
+  assert.deepEqual(posts, [[[{ tag: 'at', user_id: 'ou_author' }], [{ tag: 'md', text: '处理好了。' }]]]);
 });

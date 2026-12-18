@@ -1,10 +1,11 @@
 import { escalationTarget, parseEscalation } from './escalation.js';
-import { resolveMentions } from './mentions.js';
+import { resolveMentions, mentionPlan, replyLookup } from './mentions.js';
 import type { RuntimeConfig, BridgeState, ActiveSession, CodexMode, Provider, Model, Card, CardCallback, FeishuMessageEvent, ChatMessage, AgentOptions, AgentSession, PermissionOption, PermissionResult } from './types.js';
 interface PendingApproval { owner: string; chat: string; sessionKey?: string; allowed: PermissionOption[]; resolve: (result: PermissionResult) => void; timer: NodeJS.Timeout }
 interface ApprovalRequest { owner: string; chat: string; sessionKey?: string; options: PermissionOption[]; title?: string | null; send: (text: string) => Promise<unknown> }
 import { imageMessage, readImage } from './incoming-image.js';
 interface BridgeOptions {
+  lookup?: ReturnType<typeof replyLookup>;
   downloadImage?: (id: string, key: string) => ReturnType<typeof readImage>;
   guestAnswer?: ConstructorParameters<typeof GroupGuests>[3];
   isInternalGroup?: (chat: string) => Promise<boolean>;
@@ -96,7 +97,8 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
   const owner = sender?.sender_id?.open_id;
   if (!owner || !m?.message_id || !m.chat_id || sender?.sender_type !== 'user') return null;
   if (m.chat_type !== 'p2p' && !(botId && m.mentions?.some(v => v.id?.open_id === botId))) return null;
-  const base = { owner, privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.thread_id || m.root_id || '' };
+  const base = { owner, ...(allowImages && m.chat_type === 'group' && m.parent_id ? { parentId: m.parent_id } : {}),
+    privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.thread_id || m.root_id || '' };
   const resolve = (text: string) => resolveMentions(text, m.mentions || [], botId, allowImages && m.chat_type === 'group');
   try {
     if (allowImages && (m.message_type === 'image' || m.message_type === 'post')) {
@@ -115,6 +117,7 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
 }
 
 export class Bridge {
+  lookup?: BridgeOptions['lookup'];
   downloadImage?: BridgeOptions['downloadImage'];
   root: string;
   config: RuntimeConfig;
@@ -141,9 +144,10 @@ export class Bridge {
   queues: Map<string, Queue>;
   stateFile: string;
   state: BridgeState;
-  constructor({ root, config, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, downloadImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+  constructor({ root, config, lookup, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, downloadImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
     this.downloadImage = downloadImage;
     this.root = root; this.config = config; this.send = send; this.sendCard = sendCard;
+    this.lookup = lookup;
     this.sendMarkdown = sendMarkdown;
     this.sendImage = sendImage;
     this.workingReaction = workingReaction;
@@ -536,8 +540,8 @@ export class Bridge {
         ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
         : m.text;
       browser = this.sendImage && browserTurn(task);
-      const prompt = (browser?.prompt ?? task) + (m.notifyIds?.length
-        ? '\n\n飞书会在本次结果回复中自动 @ 指定成员。只需输出结果，无需另行发送通知或生成 @ 标签。' : '');
+      const plan = this.sendMarkdown && await mentionPlan(m, this.botId, this.lookup);
+      const prompt = (browser?.prompt ?? task) + (plan ? '\n\n' + plan.instructions : '');
       const configuredTask = buildAgentPrompt(prompt, this.config, saved.cwd);
       let stopReason: string;
       try {
@@ -546,13 +550,14 @@ export class Bridge {
         })]);
         stopReason = result.stopReason;
       } finally { stopTimers(); }
-      const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
+      const decision = plan?.parse(text);
+      const result = parseEscalation(decision?.text ?? text, !!this.config.agents?.escalationUserId);
       text = result.text;
       const completed = stopReason === 'end_turn' && !this.cancelled.has(agent);
       const authorized = completed && this.refreshAccess() && this.config.feishu?.allowedUsers?.includes(m.owner);
       const target = authorized && result.needed && escalationTarget(this.config, m.privateChat ? m.owner : undefined);
       // A clarification is not the requested final report. Hold other recipients until completion.
-      const notifyIds = authorized && !result.needed ? m.notifyIds : undefined;
+      const notifyIds = authorized && !result.needed ? decision?.notifyIds : undefined;
       if (text.trim() && target) await this.alertOwner(m.id, text, m);
       else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
@@ -595,6 +600,7 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   const botId = identity.bot?.open_id;
   if (!botId) throw new Error('无法获取飞书 Bot 身份');
   const bridge = new Bridge({ root, config, botId, loadConfig: () => JSON.parse(fs.readFileSync(path.join(root, 'feishu-runtime.json'), 'utf8')),
+    lookup: replyLookup(client.im.v1.message, botId, config.feishu.appId),
     downloadImage: async (message_id, file_key) => {
       const resource = await client.im.v1.messageResource.get({ path: { message_id, file_key }, params: { type: 'image' } });
       return readImage(resource.getReadableStream());

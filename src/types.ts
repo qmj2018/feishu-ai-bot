@@ -94,6 +94,8 @@ export interface PromptImage { mimeType: string; data: string }
 export interface ChatMessage {
   privateChat?: boolean;
   notifyIds?: string[];
+  mentionCandidates?: { id: string; name: string }[];
+  parentId?: string;
   imageKey?: string;
   multiple?: boolean;
   owner: string;
@@ -118,7 +120,7 @@ export interface BridgeState { sessions: Record<string, Session>; seen: Record<s
 export interface FeishuMessageEvent {
   sender?: { sender_type?: string; sender_id?: { open_id?: string } };
   message?: { message_id?: string; chat_id?: string; chat_type?: string; message_type?: string; content?: string;
-    thread_id?: string; root_id?: string; create_time?: string; mentions?: { key: string; name?: string; id?: { open_id?: string } }[] };
+    parent_id?: string; thread_id?: string; root_id?: string; create_time?: string; mentions?: { key: string; name?: string; id?: { open_id?: string } }[] };
 }
 export interface CardCallback {
   operator?: { open_id?: string };
