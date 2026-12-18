@@ -51,10 +51,18 @@ export function splitMarkdown(text: string, maxBytes = 18_000): string[] {
 }
 
 export function createMarkdownReply(api: Pick<Client['im']['v1']['message'], 'reply'>) {
-  return async (messageId: string, markdown: string): Promise<void> => {
-    for (const text of splitMarkdown(markdown)) {
+  return async (messageId: string, markdown: string, notifyIds: string[] = []): Promise<void> => {
+    const recipients = [...new Set(notifyIds)].filter(id => /^ou_[\w-]{1,100}$/.test(id));
+    const tags = recipients.map(user_id => ({ tag: 'at', user_id }));
+    // Only structured mentions from trusted routing logic may trigger a notification.
+    const safe = markdown.replace(/<at(?=[\s>])/gi, '&lt;at');
+    const budget = Math.min(18_000, 19_800 - Buffer.byteLength(JSON.stringify(tags)));
+    let first = true;
+    for (const text of splitMarkdown(safe, budget)) {
       // Official post/md rendering supports headings, code blocks, and GFM tables.
-      const content = JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text }]] } });
+      const rows = first && tags.length ? [tags] : [];
+      const content = JSON.stringify({ zh_cn: { content: [...rows, [{ tag: 'md', text }]] } });
+      first = false;
       const result = await api.reply({ path: { message_id: messageId }, data: { msg_type: 'post', content } });
       if (result.code) throw new Error('飞书 Markdown 回复失败');
     }

@@ -1,3 +1,4 @@
+import { escalationInstructions } from './escalation.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { RuntimeConfig } from './types.js';
@@ -28,6 +29,7 @@ export function readAgentInstructions(config: RuntimeConfig, cwd: string, includ
   const systemPrompt = text(config.agents?.systemPrompt, 'Agent 提示词', MAX_PROMPT_BYTES);
   if (persona) sections.push(`人设：\n${persona}`);
   if (systemPrompt) sections.push(`工作要求：\n${systemPrompt}`);
+  if (config.agents?.escalationUserId) sections.push(escalationInstructions);
   const configured = includeFile ? text(config.agents?.instructionsFile, 'Agent 指令文件', 4_096) : '';
   if (configured) {
     const file = path.isAbsolute(configured) ? path.resolve(configured) : path.resolve(cwd, configured);

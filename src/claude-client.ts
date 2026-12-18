@@ -83,10 +83,11 @@ export async function connectClaude({ cwd = os.tmpdir(), sessionId, model, onTex
     return {
       sessionId: id, models, close,
       setModel: async (value: string) => { if (turn) throw new Error('Claude turn is running'); await control({ subtype: 'set_model', model: value }); },
-      prompt: (text: string) => new Promise<{ stopReason: string }>((resolve, reject) => {
+      prompt: (text: string, image?: import('./types.js').PromptImage) => new Promise<{ stopReason: string }>((resolve, reject) => {
         if (closed || turn) return reject(new Error('Claude is busy or disconnected'));
         turn = { resolve, reject };
-        write({ type: 'user', session_id: id, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
+        const attachments = image ? [{ type: 'image', source: { type: 'base64', media_type: image.mimeType, data: image.data } }] : [];
+        write({ type: 'user', session_id: id, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }, ...attachments] } });
       }),
       cancel: () => control({ subtype: 'interrupt' }),
     };

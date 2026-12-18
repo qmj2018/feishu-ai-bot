@@ -1,13 +1,17 @@
+import { escalationTarget, parseEscalation } from './escalation.js';
+import { resolveMentions } from './mentions.js';
 import type { RuntimeConfig, BridgeState, ActiveSession, CodexMode, Provider, Model, Card, CardCallback, FeishuMessageEvent, ChatMessage, AgentOptions, AgentSession, PermissionOption, PermissionResult } from './types.js';
 interface PendingApproval { owner: string; chat: string; sessionKey?: string; allowed: PermissionOption[]; resolve: (result: PermissionResult) => void; timer: NodeJS.Timeout }
 interface ApprovalRequest { owner: string; chat: string; sessionKey?: string; options: PermissionOption[]; title?: string | null; send: (text: string) => Promise<unknown> }
+import { imageMessage, readImage } from './incoming-image.js';
 interface BridgeOptions {
+  downloadImage?: (id: string, key: string) => ReturnType<typeof readImage>;
   guestAnswer?: ConstructorParameters<typeof GroupGuests>[3];
   isInternalGroup?: (chat: string) => Promise<boolean>;
   root: string; config: RuntimeConfig; botId?: string;
   send: (id: string, text: string) => Promise<unknown>;
   sendImage?: (id: string, image: Buffer) => Promise<void>;
-  sendMarkdown?: (id: string, text: string) => Promise<unknown>;
+  sendMarkdown?: (id: string, text: string, notifyIds?: string[]) => Promise<unknown>;
   sendCard?: (id: string, card: Card) => Promise<string>;
   workingReaction?: WorkingReaction;
   usageReader?: typeof readUsage;
@@ -84,25 +88,34 @@ export class ApprovalBroker {
 
 export function acceptedMessage(data: FeishuMessageEvent, config: RuntimeConfig, botId?: string): ChatMessage | null {
   if (!config.feishu?.allowedUsers?.includes(data.sender?.sender_id?.open_id || '')) return null;
-  return mentionedText(data, botId);
+  return mentionedText(data, botId, true);
 }
 
-function mentionedText(data: FeishuMessageEvent, botId?: string): ChatMessage | null {
+function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = false): ChatMessage | null {
   const { message: m, sender } = data;
   const owner = sender?.sender_id?.open_id;
   if (!owner || !m?.message_id || !m.chat_id || sender?.sender_type !== 'user') return null;
-  if (m.message_type !== 'text') return null;
   if (m.chat_type !== 'p2p' && !(botId && m.mentions?.some(v => v.id?.open_id === botId))) return null;
-  let text;
-  try { text = JSON.parse(m.content || '').text; } catch { return null; }
-  if (typeof text !== 'string' || text.length > 30_000) return null;
-  for (const mention of m.mentions || []) text = text.replaceAll(mention.key, '');
-  text = text.trim();
-  if (!text) return null;
-  return { owner, chat: m.chat_id, id: m.message_id, text, thread: m.thread_id || m.root_id || '' };
+  const base = { owner, privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.thread_id || m.root_id || '' };
+  const resolve = (text: string) => resolveMentions(text, m.mentions || [], botId, allowImages && m.chat_type === 'group');
+  try {
+    if (allowImages && (m.message_type === 'image' || m.message_type === 'post')) {
+      const post = imageMessage(m.content || '', m.mentions);
+      if (!post || post.text.length > 30_000) return null;
+      const resolved = resolve(post.text);
+      if (!resolved.text) return null;
+      return { ...base, ...post, ...resolved };
+    }
+    if (m.message_type !== 'text') return null;
+    const text = JSON.parse(m.content || '').text;
+    if (typeof text !== 'string' || text.length > 30_000) return null;
+    const resolved = resolve(text);
+    return resolved.text ? { ...base, ...resolved } : null;
+  } catch { return null; }
 }
 
 export class Bridge {
+  downloadImage?: BridgeOptions['downloadImage'];
   root: string;
   config: RuntimeConfig;
   send: BridgeOptions['send'];
@@ -128,7 +141,8 @@ export class Bridge {
   queues: Map<string, Queue>;
   stateFile: string;
   state: BridgeState;
-  constructor({ root, config, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+  constructor({ root, config, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, downloadImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+    this.downloadImage = downloadImage;
     this.root = root; this.config = config; this.send = send; this.sendCard = sendCard;
     this.sendMarkdown = sendMarkdown;
     this.sendImage = sendImage;
@@ -137,7 +151,10 @@ export class Bridge {
     this.loadConfig = loadConfig;
     this.inbox = new GroupInbox(root);
     this.isInternalGroup = isInternalGroup;
-    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, send, guestAnswer, isInternalGroup);
+    this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, (id, text) => {
+      const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
+      return result.needed ? this.alertOwner(id, result.text) : send(id, result.text);
+    }, guestAnswer, isInternalGroup);
     this.botId = botId; this.agentFactory = agentFactory; this.modelDiscovery = modelDiscovery;
     this.modelCards = new ModelCards();
     this.broker = new ApprovalBroker();
@@ -145,6 +162,14 @@ export class Bridge {
     this.queues = new Map();
     this.stateFile = path.join(root, 'sessions.json');
     this.state = fs.existsSync(this.stateFile) ? JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) : { sessions: {}, seen: {} };
+  }
+  private async alertOwner(id: string, text: string, m?: ChatMessage) {
+    const target = this.refreshAccess() && escalationTarget(this.config, m?.privateChat ? m.owner : undefined);
+    if (target && this.sendMarkdown) {
+      try { return await this.sendMarkdown(id, text, [target]); }
+      catch { /* Preserve the question if the platform rejects the mention. */ }
+    }
+    return this.send(id, text);
   }
   persist() { saveJson(this.stateFile, this.state); }
   refreshAccess() {
@@ -155,7 +180,7 @@ export class Bridge {
       if (latest.group?.listenChats !== undefined && (!Array.isArray(latest.group.listenChats) || latest.group.listenChats.some(id => typeof id !== 'string'))) return false;
       this.config = { ...this.config, feishu: { ...this.config.feishu, allowedUsers: latest.feishu.allowedUsers },
         group: { ...this.config.group, listenChats: latest.group?.listenChats || [], guestRepos: latest.group?.guestRepos },
-        agents: { ...this.config.agents, persona: latest.agents?.persona, systemPrompt: latest.agents?.systemPrompt,
+        agents: { ...this.config.agents, escalationUserId: latest.agents?.escalationUserId, persona: latest.agents?.persona, systemPrompt: latest.agents?.systemPrompt,
           instructionsFile: latest.agents?.instructionsFile } };
       return true;
     } catch { console.error('用户与群监听配置读取失败，暂不接收新的消息或操作。'); return false; }
@@ -196,6 +221,7 @@ export class Bridge {
   }
   dispatch(m: ChatMessage) {
     const reply = (text: string) => this.send(m.id, text);
+    if (m.multiple) { void reply('请每条消息发送一张图片。').catch(() => {}); return; }
     const scopeKey = crypto.createHash('sha256').update(JSON.stringify([m.owner, m.chat, m.thread])).digest('hex');
     const key = this.state.routes?.[scopeKey] || scopeKey;
     if (m.text === '/help' || m.text === 'help' || m.text === '/help all') {
@@ -315,7 +341,7 @@ export class Bridge {
       const message = error instanceof TaskTimeoutError
         ? `会话 ${key.slice(0, 8)} 的任务已达到 2 小时执行上限，已停止本次执行。会话 ID 和已完成的文件修改已保留；可用 /session ${key.slice(0, 8)} 切回该会话，再发送“继续”恢复上下文并继续任务，无需 /new。`
         : '任务失败。请检查本机登录、连接及配置；可用 /new 开始新会话。';
-      await reply(message).catch(() => {});
+      await this.alertOwner(m.id, message, m).catch(() => {});
     })
       .finally(() => { if (--queue.size === 0) this.queues.delete(key); });
     this.queues.set(key, queue);
@@ -381,7 +407,7 @@ export class Bridge {
       reasoningEffort: provider === 'codex' && override === undefined ? saved.reasoningEfforts?.codex : undefined,
       onText: m.onText || (() => {}),
       requestPermission: p => this.refreshAccess() && this.config.feishu?.allowedUsers?.includes(m.owner)
-        ? this.broker.request({ owner: m.owner, chat: m.chat, sessionKey, options: p.options, title: p.toolCall?.title, send: reply })
+        ? this.broker.request({ owner: m.owner, chat: m.chat, sessionKey, options: p.options, title: p.toolCall?.title, send: text => this.config.agents?.escalationUserId ? this.alertOwner(m.id, text, m) : reply(text) })
         : Promise.resolve({ outcome: { outcome: 'cancelled' as const } }),
     });
   }
@@ -480,6 +506,16 @@ export class Bridge {
     try {
       try { reactionId = await this.workingReaction?.add(m.id); }
       catch { console.error('无法添加执行状态表情，请检查 im:message.reactions:write_only 权限及网络。'); }
+      let image;
+      if (m.imageKey) {
+        try { image = await this.downloadImage?.(m.id, m.imageKey); }
+        catch { /* Do not log resource responses or credentials. */ }
+        if (!image) {
+          await this.alertOwner(m.id, '图片读取失败。请发送 5 MiB、2500 万像素以内的 PNG、JPEG 或 WebP，并检查飞书 im:resource 权限及网络。', m);
+          return;
+        }
+        if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+      }
       const saved = this.ensureSession(key);
       agent = await this.openSession(saved, { ...m, onText: chunk => { if (text.length < 100_000) text += chunk; } }, reply, saved.provider, undefined, key);
       saved.engineSessions[saved.provider] = agent.sessionId; this.persist();
@@ -500,22 +536,34 @@ export class Bridge {
         ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
         : m.text;
       browser = this.sendImage && browserTurn(task);
-      const configuredTask = buildAgentPrompt(browser?.prompt ?? task, this.config, saved.cwd);
+      const prompt = (browser?.prompt ?? task) + (m.notifyIds?.length
+        ? '\n\n飞书会在本次结果回复中自动 @ 指定成员。只需输出结果，无需另行发送通知或生成 @ 标签。' : '');
+      const configuredTask = buildAgentPrompt(prompt, this.config, saved.cwd);
       let stopReason: string;
       try {
-        const result = await Promise.race([agent.prompt(configuredTask), new Promise<never>((_, reject) => {
+        const result = await Promise.race([agent.prompt(configuredTask, image), new Promise<never>((_, reject) => {
           timer = setTimeout(() => { reject(new TaskTimeoutError()); agent?.close(); }, TASK_TIMEOUT_MS);
         })]);
         stopReason = result.stopReason;
       } finally { stopTimers(); }
-      if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text);
+      const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
+      text = result.text;
+      const completed = stopReason === 'end_turn' && !this.cancelled.has(agent);
+      const authorized = completed && this.refreshAccess() && this.config.feishu?.allowedUsers?.includes(m.owner);
+      const target = authorized && result.needed && escalationTarget(this.config, m.privateChat ? m.owner : undefined);
+      // A clarification is not the requested final report. Hold other recipients until completion.
+      const notifyIds = authorized && !result.needed ? m.notifyIds : undefined;
+      if (text.trim() && target) await this.alertOwner(m.id, text, m);
+      else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
       const sendImage = this.sendImage;
       const current = agent;
       const allowed = () => !this.cancelled.has(current) && this.refreshAccess() && !!this.config.feishu?.allowedUsers?.includes(m.owner);
       const handled = browser && stopReason === 'end_turn' && sendImage &&
         await browser.deliver(image => sendImage(m.id, image), reply, allowed);
-      if (!text.trim() && !handled) await reply('任务结束，没有文本输出。');
+      if (!text.trim() && !handled && completed) await this.alertOwner(m.id, '任务结束，没有文本输出。', m);
+    } catch (error) {
+      if (!agent || !this.cancelled.has(agent)) throw error;
     } finally {
       try { browser?.cleanup(); } catch { console.error('图片临时目录清理失败。'); }
       stopTimers();
@@ -547,6 +595,10 @@ export async function startBridge(root: string, config: RuntimeConfig) {
   const botId = identity.bot?.open_id;
   if (!botId) throw new Error('无法获取飞书 Bot 身份');
   const bridge = new Bridge({ root, config, botId, loadConfig: () => JSON.parse(fs.readFileSync(path.join(root, 'feishu-runtime.json'), 'utf8')),
+    downloadImage: async (message_id, file_key) => {
+      const resource = await client.im.v1.messageResource.get({ path: { message_id, file_key }, params: { type: 'image' } });
+      return readImage(resource.getReadableStream());
+    },
     isInternalGroup: async chat => {
       const result = await client.im.v1.chat.get({ path: { chat_id: chat } });
       return !result.code && result.data?.external === false;

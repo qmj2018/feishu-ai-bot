@@ -74,9 +74,9 @@ export async function connectAgent({ cwd, sessionId, model, reasoningEffort, onT
     if (reasoningEffort) await setReasoningEffort(reasoningEffort);
     return {
       sessionId: id, close, setModel, setReasoningEffort,
-      prompt: async (text: string) => {
+      prompt: async (text: string, image?: import('./types.js').PromptImage) => {
         prompting = true;
-        try { return await connection.prompt({ sessionId: id, prompt: [{ type: 'text', text }] }); }
+        try { return await connection.prompt({ sessionId: id, prompt: [{ type: 'text', text }, ...(image ? [{ type: 'image' as const, ...image }] : [])] }); }
         finally { prompting = false; }
       },
       cancel: () => connection.cancel({ sessionId: id }),

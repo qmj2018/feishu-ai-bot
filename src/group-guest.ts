@@ -119,7 +119,7 @@ export class GroupGuests {
     try {
       let result: string;
       try { result = await this.answer(text, repos, controller.signal, current.agents); }
-      catch { result = '群内只读问答暂时不可用，请稍后重试。'; }
+      catch { result = (current.agents?.escalationUserId ? '[[NEEDS_OWNER]]\n' : '') + '群内只读问答暂时不可用，请稍后重试。'; }
       if (controller.signal.aborted || !await this.internal(chat)) return;
       const latest = this.config();
       if (!controller.signal.aborted && latest && this.allowed(chat, latest)

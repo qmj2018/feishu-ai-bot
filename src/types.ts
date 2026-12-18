@@ -33,7 +33,7 @@ export interface RuntimeConfig {
   group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; guestRepos?: string[] };
   weixin?: { enabled?: boolean };
   agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode;
-    persona?: string; systemPrompt?: string; instructionsFile?: string };
+    escalationUserId?: string; persona?: string; systemPrompt?: string; instructionsFile?: string };
   sessions?: { maxQueueSize?: number; autoCleanup?: boolean; cleanupIntervalMinutes?: number };
   permissions?: { strategy?: string; allowedTools?: string[]; deniedTools?: string[]; timeoutSeconds?: number };
   deduplication?: { enabled?: boolean; maxRecords?: number; expireHours?: number };
@@ -84,13 +84,18 @@ export interface AgentOptions {
 export interface AgentSession {
   sessionId: string;
   close: () => void;
-  prompt: (text: string) => Promise<{ stopReason: string }>;
+  prompt: (text: string, image?: PromptImage) => Promise<{ stopReason: string }>;
   cancel: () => Promise<unknown>;
   setModel: (model: string) => Promise<unknown>;
   setReasoningEffort?: (effort: string) => Promise<unknown>;
   models?: Model[];
 }
+export interface PromptImage { mimeType: string; data: string }
 export interface ChatMessage {
+  privateChat?: boolean;
+  notifyIds?: string[];
+  imageKey?: string;
+  multiple?: boolean;
   owner: string;
   chat: string;
   id: string;
@@ -113,7 +118,7 @@ export interface BridgeState { sessions: Record<string, Session>; seen: Record<s
 export interface FeishuMessageEvent {
   sender?: { sender_type?: string; sender_id?: { open_id?: string } };
   message?: { message_id?: string; chat_id?: string; chat_type?: string; message_type?: string; content?: string;
-    thread_id?: string; root_id?: string; create_time?: string; mentions?: { key: string; id?: { open_id?: string } }[] };
+    thread_id?: string; root_id?: string; create_time?: string; mentions?: { key: string; name?: string; id?: { open_id?: string } }[] };
 }
 export interface CardCallback {
   operator?: { open_id?: string };

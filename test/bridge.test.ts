@@ -6,6 +6,8 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { ApprovalBroker, Bridge, acceptedMessage } from '../src/bridge.js';
 import { connectAgent } from '../src/acp-client.js';
+import { Readable } from 'node:stream';
+import { readImage } from '../src/incoming-image.js';
 
 const config = { feishu: { allowedUsers: ['ou_owner'] } };
 function event(text = 'hello', extra = {}) {
@@ -24,6 +26,42 @@ test('event filter requires an allowed human and an exact bot mention in groups'
   assert.equal(acceptedMessage(event('@a hi', { chat_type: 'group', mentions: [{ key: '@a', id: { open_id: 'other' } }] }), config, 'bot'), null);
   assert.equal(acceptedMessage(event('@a hi', { chat_type: 'group', mentions: [{ key: '@a', id: { open_id: 'bot' } }] }), config, 'bot').text, 'hi');
   assert.equal(acceptedMessage(event('hi', { content: 'bad json' }), config, 'bot'), null);
+});
+test('images require authorization and group mentions, and captions cannot trigger commands', async t => {
+  const root = temporary(t);
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const downloads = [], prompts = [], replies = [];
+  const bridge = new Bridge({ root: path.join(root, 'runtime'), botId: 'bot',
+    config: { ...config, project: { path: root, workspaceMode: 'project-directory' } },
+    send: async (_, text) => replies.push(text),
+    downloadImage: async (id, key) => {
+      downloads.push([id, key]);
+      if (key === 'bad') throw Error('private response');
+      return readImage(Readable.from([Buffer.from(data, 'base64')]));
+    },
+    agentFactory: async () => ({ sessionId: 'session', close() {}, async cancel() {}, async setModel() {},
+      async prompt(text, image) { prompts.push({ text, image }); return { stopReason: 'end_turn' }; } }),
+  });
+  const image = { message_type: 'image', content: '{"image_key":"img_1"}' };
+  bridge.handle({ ...event('', image), sender: { sender_type: 'user', sender_id: { open_id: 'other' } } });
+  bridge.handle(event('', { ...image, chat_type: 'group' }));
+  assert.equal(bridge.queues.size, 0);
+  bridge.handle(event('', image));
+  bridge.handle(event('', image));
+  await [...bridge.queues.values()][0].chain;
+  const post = { message_type: 'post', message_id: 'm2', chat_type: 'group', mentions: [{ key: '@a', id: { open_id: 'bot' } }],
+    content: JSON.stringify({ content: [[{ tag: 'text', text: '/new' }, { tag: 'img', image_key: 'img_2' }]] }) };
+  bridge.handle(event('', post));
+  await [...bridge.queues.values()][0].chain;
+  assert.deepEqual(downloads, [['m1', 'img_1'], ['m2', 'img_2']]);
+  assert.deepEqual(prompts[0].image, { mimeType: 'image/png', data });
+  assert.match(prompts[1].text, /\/new/);
+  bridge.handle(event('', { ...image, message_id: 'm3', content: '{"image_key":"bad"}' }));
+  await [...bridge.queues.values()][0].chain;
+  assert.match(replies.at(-1), /图片读取失败/);
+  assert.equal(prompts.length, 2);
+  await assert.rejects(readImage(Readable.from([Buffer.alloc(5 * 1024 * 1024), Buffer.alloc(1)])), /too large/);
+  await assert.rejects(readImage(Readable.from([Buffer.from('invalid')])));
 });
 test('permissions bind one-time approval to owner, chat and nonce; replay is rejected', async () => {
   const broker = new ApprovalBroker({ timeoutMs: 1000 });
@@ -179,7 +217,7 @@ test('runtime management works in a fresh checkout before SDK dependencies are i
   fs.mkdirSync(path.join(checkout, 'bin'), { recursive: true });
   fs.mkdirSync(path.join(checkout, 'src'));
   fs.writeFileSync(path.join(checkout, 'package.json'), '{"type":"module"}');
-  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/agent-instructions.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
+  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/agent-instructions.js', 'src/escalation.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
     fs.copyFileSync(new URL('../' + file, import.meta.url), path.join(checkout, file));
   }
   const env = { ...process.env, HOME: root };

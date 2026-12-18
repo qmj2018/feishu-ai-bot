@@ -112,7 +112,7 @@ export async function configureFeishuApplication(credentials: FeishuCredentials,
   check(await api.applicationAbility.patch({ path: appPath, data: { bot: { enable: true } } }));
   check(await api.applicationConfig.patch({ path: appPath, data: {
     scope: { add_scopes: [...[
-      'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:resource:upload',
+      'im:message.p2p_msg:readonly', 'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:message.reactions:write_only', 'im:resource',
       ...(listenGroups ? ['im:message.group_msg'] : []),
     ].map(scope_name => ({ scope_name, token_type: 'tenant' as const })),
     { scope_name: 'contact:user.base:readonly', token_type: 'user' }] },
