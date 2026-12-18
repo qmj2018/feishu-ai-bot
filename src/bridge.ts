@@ -11,6 +11,7 @@ interface BridgeOptions {
   isInternalGroup?: (chat: string) => Promise<boolean>;
   root: string; config: RuntimeConfig; botId?: string;
   send: (id: string, text: string) => Promise<unknown>;
+  sendVideo?: (id: string, video: Buffer) => Promise<void>;
   sendImage?: (id: string, image: Buffer) => Promise<void>;
   sendMarkdown?: (id: string, text: string, notifyIds?: string[]) => Promise<unknown>;
   sendCard?: (id: string, card: Card) => Promise<string>;
@@ -34,7 +35,7 @@ import { connectClaude } from './claude-client.js';
 import { ModelCards, discoverModels, effortLabel } from './model-cards.js';
 import { createWorkingReaction, type WorkingReaction } from './working-reaction.js';
 import { readUsage, formatUsage } from './usage.js';
-import { browserTurn, createImageReply } from './browser-reply.js';
+import { browserTurn, createImageReply, createVideoReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
 import { GroupGuests } from './group-guest.js';
 import { GroupInbox } from './group-inbox.js';
@@ -122,6 +123,7 @@ export class Bridge {
   root: string;
   config: RuntimeConfig;
   send: BridgeOptions['send'];
+  sendVideo?: BridgeOptions['sendVideo'];
   sendImage?: BridgeOptions['sendImage'];
   cancelled = new WeakSet<AgentSession>();
   sendMarkdown?: BridgeOptions['sendMarkdown'];
@@ -144,12 +146,13 @@ export class Bridge {
   queues: Map<string, Queue>;
   stateFile: string;
   state: BridgeState;
-  constructor({ root, config, lookup, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, downloadImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
+  constructor({ root, config, lookup, guestAnswer, isInternalGroup = async () => false, send, sendMarkdown, sendImage, sendVideo, downloadImage, sendCard, workingReaction, usageReader = readUsage, loadConfig, botId, agentFactory = connectRuntime, modelDiscovery = discoverModels }: BridgeOptions) {
     this.downloadImage = downloadImage;
     this.root = root; this.config = config; this.send = send; this.sendCard = sendCard;
     this.lookup = lookup;
     this.sendMarkdown = sendMarkdown;
     this.sendImage = sendImage;
+    this.sendVideo = sendVideo;
     this.workingReaction = workingReaction;
     this.usageReader = usageReader;
     this.loadConfig = loadConfig;
@@ -539,7 +542,7 @@ export class Bridge {
       const task = /^\/tech-design(?:\s|$)/.test(m.text)
         ? `请使用 $tech-design 技能（~/.agents/skills/tech-design/SKILL.md）处理以下请求。\n\n${m.text}`
         : m.text;
-      browser = this.sendImage && browserTurn(task);
+      browser = (this.sendImage || this.sendVideo) && browserTurn(task, !!this.sendImage, !!this.sendVideo);
       const plan = this.sendMarkdown && await mentionPlan(m, this.botId, this.lookup);
       const prompt = (browser?.prompt ?? task) + (plan ? '\n\n' + plan.instructions : '');
       const history = this.inbox.historyContext(m, this.config.group?.listenChats);
@@ -562,16 +565,17 @@ export class Bridge {
       if (text.trim() && target) await this.alertOwner(m.id, text, m);
       else if (text.trim() && this.sendMarkdown) await this.sendMarkdown(m.id, text, notifyIds);
       else for (let offset = 0; offset < text.length; offset += 3000) await reply(text.slice(offset, offset + 3000));
-      const sendImage = this.sendImage;
+      const { sendImage, sendVideo } = this;
       const current = agent;
       const allowed = () => !this.cancelled.has(current) && this.refreshAccess() && !!this.config.feishu?.allowedUsers?.includes(m.owner);
-      const handled = browser && stopReason === 'end_turn' && sendImage &&
-        await browser.deliver(image => sendImage(m.id, image), reply, allowed);
+      const handled = browser && stopReason === 'end_turn' &&
+        await browser.deliver(sendImage && (image => sendImage(m.id, image)), reply, allowed,
+          sendVideo && (video => sendVideo(m.id, video)));
       if (!text.trim() && !handled && completed) await this.alertOwner(m.id, '任务结束，没有文本输出。', m);
     } catch (error) {
       if (!agent || !this.cancelled.has(agent)) throw error;
     } finally {
-      try { browser?.cleanup(); } catch { console.error('图片临时目录清理失败。'); }
+      try { browser?.cleanup(); } catch { console.error('媒体临时目录清理失败。'); }
       stopTimers();
       this.broker.cancel(m.owner, m.chat, key);
       this.active.delete(key);
@@ -611,6 +615,7 @@ export async function startBridge(root: string, config: RuntimeConfig) {
       return !result.code && result.data?.external === false;
     },
     workingReaction: createWorkingReaction(client.im.v1.messageReaction),
+    sendVideo: createVideoReply(client.im.v1.file, client.im.v1.message),
     sendImage: createImageReply(client.im.v1.image, client.im.v1.message),
     sendMarkdown: createMarkdownReply(client.im.v1.message), send: async (id, text) => {
     const result = await client.im.v1.message.reply({ path: { message_id: id }, data: {

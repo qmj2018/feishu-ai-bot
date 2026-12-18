@@ -9,9 +9,12 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { Client } from '@larksuiteoapi/node-sdk';
 import { browserOptions } from '../src/browser-debug.js';
-import { browserTurn, createImageReply } from '../src/browser-reply.js';
+import { browserTurn, createImageReply, createVideoReply } from '../src/browser-reply.js';
 import { Bridge } from '../src/bridge.js';
 import { BUILD_ROOT } from '../src/paths.js';
+
+// Minimal container for testing framing and transport, without a video decoder.
+const mp4 = Buffer.from('000000146674797069736f6d0000000069736f6d000000106d6f6f760000000866726565000000096d64617401', 'hex');
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
@@ -43,14 +46,14 @@ test('browser accepts web pages, ordered clicks and bounded viewports', () => {
   assert.doesNotMatch(browserTurn('帮我调试页面').prompt, /--output/);
 });
 
-test('Feishu SDK uploads PNG and JPEG files and replies to the original message', async t => {
+test('Feishu SDK uploads PNG, JPEG and MP4 files and replies to the original message', async t => {
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     calls.push({ url: req.url, body: Buffer.concat(chunks) });
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ code: 0, data: { image_key: 'img_test' } }));
+    res.end(JSON.stringify({ code: 0, data: { image_key: 'img_test', file_key: 'file_test' } }));
   });
   server.listen(0, '127.0.0.1');
   t.after(() => server.close());
@@ -70,6 +73,32 @@ test('Feishu SDK uploads PNG and JPEG files and replies to the original message'
   assert.match(calls[2].body.toString('latin1'), /filename="image\.jpg"\r\nContent-Type: image\/jpeg/);
   assert.ok(calls[2].body.includes(jpeg));
   assert.equal(calls[3].url, '/open-apis/im/v1/messages/m2/reply');
+  await createVideoReply(client.im.v1.file, client.im.v1.message)('m3', mp4);
+  assert.equal(calls[4].url, '/open-apis/im/v1/files');
+  const video = calls[4].body.toString('latin1');
+  assert.match(video, /name="file_type"\r\n\r\nmp4/);
+  assert.match(video, /name="file"; filename="video\.mp4"/);
+  assert.ok(calls[4].body.includes(mp4));
+  assert.equal(calls[5].url, '/open-apis/im/v1/messages/m3/reply');
+  assert.deepEqual(JSON.parse(calls[5].body.toString()), { msg_type: 'media', content: '{"file_key":"file_test"}' });
+});
+
+test('video delivery rejects invalid, oversized and linked files and ignores unsolicited images', async t => {
+  const turn = browserTurn('把 demo.mp4 发给我');
+  t.after(() => turn.cleanup());
+  assert.doesNotMatch(turn.prompt, /browser-debug/);
+  const dir = /本轮专用目录 '([^']+)'/.exec(turn.prompt)[1];
+  fs.writeFileSync(path.join(dir, '1.png'), png);
+  fs.writeFileSync(path.join(dir, '1.mp4'), mp4.subarray(0, -1));
+  fs.writeFileSync(path.join(dir, '2.mp4'), mp4);
+  fs.truncateSync(path.join(dir, '2.mp4'), 31 * 1024 * 1024);
+  fs.symlinkSync('2.mp4', path.join(dir, '3.mp4'));
+  const warnings = [], sent = [];
+  const send = async data => { sent.push(data); };
+  await turn.deliver(send, async msg => warnings.push(msg), () => true, send);
+  assert.deepEqual(sent, []);
+  assert.equal(warnings.length, 3);
+  for (const warning of warnings) assert.match(warning, /视频无效/);
 });
 
 test('existing images can be returned without a browser and mismatched file types are rejected', async t => {
@@ -118,11 +147,15 @@ for (const state of ['success', 'cancelled', 'revoked', 'failed', 'throw']) {
   test('browser turn cleans up after ' + state, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-images-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const replies = [], images = [];
+    const replies = [], images = [], videos = [];
     let file, allowed = true;
     const bridge = new Bridge({ root, config: { project: { path: root, workspaceMode: 'project-directory' } },
       loadConfig: () => ({ feishu: { allowedUsers: allowed ? ['user'] : [] } }),
       send: async (_, text) => replies.push(text),
+      sendVideo: async (id, data) => {
+        if (state === 'failed') throw new Error('private SDK error');
+        videos.push({ id, data });
+      },
       sendImage: async (id, data) => {
         if (state === 'failed') throw new Error('private SDK error');
         images.push({ id, data });
@@ -132,6 +165,7 @@ for (const state of ['success', 'cancelled', 'revoked', 'failed', 'throw']) {
         async prompt(text) {
           file = outputPath(text);
           fs.writeFileSync(file, png);
+          fs.writeFileSync(path.join(path.dirname(file), '1.mp4'), mp4);
           if (state === 'throw') throw new Error('failed turn');
           if (state === 'revoked') allowed = false;
           if (state === 'cancelled') bridge.dispatch({ id: 'm2', chat: 'chat', owner: 'user', thread: '', text: '/cancel' });
@@ -141,11 +175,13 @@ for (const state of ['success', 'cancelled', 'revoked', 'failed', 'throw']) {
       }),
     });
     bridge.handle({ sender: { sender_type: 'user', sender_id: { open_id: 'user' } },
-      message: { message_id: 'm1', chat_id: 'chat', chat_type: 'p2p', message_type: 'text', content: '{"text":"请打开页面并截图"}' } });
+      message: { message_id: 'm1', chat_id: 'chat', chat_type: 'p2p', message_type: 'text', content: '{"text":"请打开页面并截图，再发送视频"}' } });
     await Promise.all([...bridge.queues.values()].map(queue => queue.chain));
     assert.ok(file && !fs.existsSync(path.dirname(file)));
     assert.deepEqual(images, state === 'success' ? [{ id: 'm1', data: png }] : []);
+    assert.deepEqual(videos, state === 'success' ? [{ id: 'm1', data: mp4 }] : []);
     if (state === 'failed') {
+      assert.match(replies[2], /视频发送失败/);
       assert.equal(replies[0], '页面诊断');
       assert.match(replies[1], /im:resource:upload/);
       assert.doesNotMatch(replies[1], /private SDK/);
