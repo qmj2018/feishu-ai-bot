@@ -26,7 +26,10 @@ function fixture(t: TestContext, { conflict = false } = {}) {
   fs.mkdirSync(fakeBin, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   fs.copyFileSync(path.join(projectRoot, 'restart-latest.sh'), path.join(checkout, 'restart-latest.sh'));
-  fs.copyFileSync(path.join(projectRoot, 'scripts/bootstrap-system.sh'), path.join(checkout, 'scripts/bootstrap-system.sh'));
+  const bootstrap = path.join(checkout, 'scripts/bootstrap-system.sh');
+  // Run the same release, rebase and rollback assertions on macOS without invoking the Linux installer.
+  if (process.platform === 'linux') fs.copyFileSync(path.join(projectRoot, 'scripts/bootstrap-system.sh'), bootstrap);
+  else fs.writeFileSync(bootstrap, 'ai_bot_bootstrap_system() { command -v node && command -v git && command -v npm; }\n');
   fs.chmodSync(path.join(checkout, 'restart-latest.sh'), 0o755);
   fs.writeFileSync(path.join(checkout, 'package.json'), '{"name":"restart-fixture","version":"1.0.0"}\n');
   fs.writeFileSync(path.join(checkout, 'package-lock.json'), '{"name":"restart-fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"restart-fixture","version":"1.0.0"}}}\n');

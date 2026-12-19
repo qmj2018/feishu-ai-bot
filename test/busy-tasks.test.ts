@@ -201,7 +201,7 @@ test('named projects use independent routes and serialize overlapping root write
   const f = fixture(t);
   Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
   f.restart();
-  const root = f.options.config.project.path;
+  const root = fs.realpathSync(f.options.config.project.path);
   await f.send('/project ../outside');
   assert.match(f.replies.at(-1).text, /用法/);
   fs.symlinkSync(f.options.root, path.join(root, 'link'));
