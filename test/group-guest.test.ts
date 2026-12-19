@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Bridge } from '../src/bridge.js';
-import { guestSnippets } from '../src/group-guest.js';
-import { PROJECT_ROOT } from '../src/paths.js';
+import { loadBotProfile } from '../src/bot-profile.js';
+import { answerGuest, guestSnippets } from '../src/group-guest.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const invite = { chat_id: 'oc_a', operator_id: { open_id: 'ou_owner' }, create_time: '100', external: false };
@@ -63,22 +63,50 @@ test('owner may enable an existing group, disable immediately, and cannot enable
   external.handle(f.event('/group-access on',{},'ou_owner'));await tick();
   assert.ok(!external.guests.allowed('oc_a'));
 });
-test('missing guest repos default to bot source while explicit disable survives reload', async t => {
+test('no implicit sources, and an empty list disables guest answers on reload', async t => {
   const f = fixture(t);
   delete f.config.group.guestRepos;
   const b = f.make();
-  assert.deepEqual(b.config.group.guestRepos, [PROJECT_ROOT]);
+  assert.deepEqual(b.config.group.guestRepos, []);
+  b.guests.membership(invite, true);
   b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
-  assert.deepEqual(f.sent, [['m1', '本群已开启只读问答。']]);
+  assert.match(f.sent.at(-1)[1], /尚未配置公开资料/);
   b.handle(f.event('source question')); await tick();
-  assert.deepEqual(f.questions, [['source question', [PROJECT_ROOT]]]);
-  f.config.group.guestRepos = [];
-  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
-  assert.equal(f.sent.at(-1)[1], '本群未开启只读问答。');
+  assert.deepEqual(f.questions, []);
+  f.config.group.guestRepos = [f.root];
   assert.equal(b.guests.allowed('oc_a'), false);
+  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
+  b.handle(f.event('allowed')); await tick();
+  f.config.group.guestRepos = [];
   b.handle(f.event('disabled')); await tick();
-  assert.equal(f.questions.length, 1);
-  assert.deepEqual(f.config.group.guestRepos, []);
+  assert.equal(b.guests.allowed('oc_a'), false);
+  assert.deepEqual(f.questions, [['allowed', [f.root]]]);
+});
+
+test('document-only knowledge supports follow-ups and discards stale history and pending answers', async t => {
+  const f = fixture(t);
+  delete f.config.group.guestRepos;
+  const docs = [{ name: 'guide.md', text: '一楼' }];
+  Object.assign(f.config.group, { guestDocs: docs });
+  const calls = [];
+  let finish, signal;
+  const b = f.make({ guestAnswer: async (question, repos, abort, _agents, history, documents) => {
+    calls.push([repos, history.length, documents[0].text]);
+    if (question === 'pending') { signal = abort; return new Promise(resolve => { finish = resolve; }); }
+    return 'answer';
+  } });
+  b.guests.membership(invite, true);
+  b.handle(f.event('位置')); await tick();
+  b.handle(f.event('pending')); await tick();
+  docs[0].text = '二楼';
+  b.refreshAccess();
+  assert.ok(signal.aborted);
+  finish('过期结果'); await tick();
+  b.handle(f.event('新地址')); await tick();
+  assert.deepEqual(calls, [[[], 0, '一楼'], [[], 1, '一楼'], [[], 0, '二楼']]);
+  assert.deepEqual(f.sent.map(item => item[1]), ['answer', 'answer']);
+  docs.length = 0;
+  assert.equal(b.guests.allowed('oc_a'), false);
 });
 test('removal aborts a running answer and prevents late delivery, even if re-invited', async t => {
   const f=fixture(t);let finish, signal;
@@ -116,7 +144,11 @@ test('source lookup reads the origin default commit only, ignores local files, s
   fs.writeFileSync(path.join(root,'a.ts'),'MyWidget dirty');
   git('add','.');git('-c','user.name=Test','-c','user.email=test@example.com','commit','-qm','local');
   fs.writeFileSync(path.join(root,'a.ts'),'MyWidget uncommitted');
-  const snippets = await guestSnippets('MyWidget --all $(pwd)',[root],new AbortController().signal);
+  const file = path.join(root, 'bot.json');
+  fs.writeFileSync(file, JSON.stringify({ guestRepos: ['.'] }));
+  const { guestRepos } = loadBotProfile(file);
+  assert.deepEqual(guestRepos, [fs.realpathSync(root)]);
+  const snippets = await guestSnippets('MyWidget --all $(pwd)', guestRepos, new AbortController().signal);
   assert.match(snippets,/MyWidget = 42/);assert.doesNotMatch(snippets,/dirty|private|REDACT|uncommitted/);
 });
 test('changing repositories during the final group check suppresses results from the old scope', async t => {
@@ -319,4 +351,33 @@ test('guest, peer and owner tasks share ten slots, with five guest slots per gro
   assert.deepEqual(running, new Set(['a', 'c', 'd', 'e', 'f', 'peer', 'g', 'h', 'i', 'owner']));
   for (const done of gates.values()) done();
   await tick(); assert.equal(running.size, 0);
+});
+
+test('the isolated guest process receives the approved text snapshot without private workspace instructions', async t => {
+  const { root } = fixture(t);
+  const stub = path.join(root, 'codex');
+  const previous = process.env.CODEX_PATH;
+  t.after(() => { if (previous === undefined) delete process.env.CODEX_PATH; else process.env.CODEX_PATH = previous; });
+  fs.writeFileSync(stub, `#!${process.execPath}
+const fs = require('node:fs');
+const input = fs.readFileSync(0, 'utf8');
+fs.writeFileSync(${JSON.stringify(path.join(root, 'request.json'))}, JSON.stringify({input, args: process.argv, cwd: process.cwd()}));
+console.log('访客回答');
+`, { mode: 0o700 });
+  process.env.CODEX_PATH = stub;
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), '内部指令');
+  fs.writeFileSync(path.join(root, 'guide.md'), '工作时间为上午九点至下午六点');
+  const file = path.join(root, 'profile.json');
+  fs.writeFileSync(file, JSON.stringify({ persona: '团队向导', agentsFile: 'AGENTS.md', guestFiles: ['guide.md'] }));
+  const profile = loadBotProfile(file);
+  fs.writeFileSync(path.join(root, 'guide.md'), '未发布的改动');
+  const result = await answerGuest('工作时间？', profile.guestRepos, new AbortController().signal, profile, [], profile.guestDocs);
+  assert.equal(result, '访客回答');
+  const { input, args, cwd } = JSON.parse(fs.readFileSync(path.join(root, 'request.json'), 'utf8'));
+  assert.ok(args.includes('--ephemeral') && args.includes('read-only'));
+  assert.notEqual(cwd, root);
+  assert.match(input, /团队向导/);
+  assert.match(input, /工作时间为上午九点至下午六点/);
+  assert.doesNotMatch(input, /内部指令|未发布的改动|AGENTS.md/);
+  assert.ok(!input.includes(root));
 });

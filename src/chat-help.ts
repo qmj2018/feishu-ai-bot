@@ -1,11 +1,10 @@
 import crypto from 'node:crypto';
 import { MAX_CONCURRENT_TASKS, MAX_GUESTS_PER_CHAT, MAX_SESSION_TASKS } from './task-scheduler.js';
-import type { Card, CardCallback, ChatMessage, CodexMode } from './types.js';
+import type { Card, CardCallback, ChatMessage, CodexMode, HelpSettings } from './types.js';
 
-export const CHAT_HELP = `帮助与操作
-直接发送消息开始任务，忙碌时可选择排队或并行。
-
-/usage · 查看用量
+const defaultTitle = '帮助与操作';
+const defaultIntro = '直接发送消息开始任务，忙碌时可选择排队或并行。';
+const commands = `/usage · 查看用量
 /models · 切换模型
 /sessions · 切换会话
 /project · 查看或切换项目子目录
@@ -29,7 +28,7 @@ export const CHAT_HELP_DETAILS = `飞书机器人指令
 /tech-design [PRD 链接、方案链接或需求]：结合当前工作区讨论技术方案。需要成稿时可补充“直接写成评审文档”。
 /cancel：请求取消当前会话正在执行的任务；不取消排队任务或其他并行会话。
 /new：等本会话前面的任务结束后开始新会话，重置上下文及本会话的模型、权限选择。
-/project 查看当前项目，/project 海报 切到工作目录下的海报项目，/project . 返回根目录。仅目录模式支持。
+/project 查看当前项目，/project <项目名> 切到工作目录下的同名子目录，/project . 返回根目录。仅目录模式支持。
 /sessions（或 /session）：查看你在当前对话、线程中的会话编号和执行状态。
 /session <会话编号>：切换后续消息使用的会话，不中断其他任务。编号为 /sessions 显示的 8 位字符。
 
@@ -63,6 +62,13 @@ full-access 也可写成 agent-full-access。权限设置按会话保存，切�
 /bot-access on 并真实 @ 指定机器人：允许它在本内部群明确 @ 当前机器人后发起只读问答；/bot-access off 关闭。
 任务执行上限 2 小时，执行中每 5 分钟提醒一次。超时后会保留会话和已有文件修改；切回原会话发送“继续”即可续接，不要用 /new 恢复旧上下文。`;
 
+export function helpText(help?: HelpSettings, details = false) {
+  if (details) return help?.details ? `${help.details}\n\n${CHAT_HELP_DETAILS}` : CHAT_HELP_DETAILS;
+  return `${help?.title || defaultTitle}\n${help?.intro || defaultIntro}\n\n${commands}`;
+}
+
+export const CHAT_HELP = helpText();
+
 export type HelpPage = 'main' | 'sessions' | 'permissions' | 'details';
 type HelpAction = { command: string } | { page: HelpPage };
 interface HelpEntry {
@@ -70,6 +76,7 @@ interface HelpEntry {
   actions: Map<string, HelpAction>; used: Set<string>;
 }
 interface HelpRequest {
+  help?: HelpSettings;
   message: ChatMessage; key: string; scopeKey: string; page?: HelpPage; running: boolean; codexMode: CodexMode;
   sessions: { key: string; running: boolean }[];
 }
@@ -77,7 +84,7 @@ interface HelpRequest {
 const modeLabels: Record<CodexMode, string> = { 'read-only': '只读', agent: '工作空间读写', 'agent-full-access': '完全访问（Full Access）' };
 export class HelpCards {
   entries = new Map<string, HelpEntry>();
-  create({ message, key, scopeKey, page = 'main', running, codexMode, sessions }: HelpRequest) {
+  create({ message, key, scopeKey, help, page = 'main', running, codexMode, sessions }: HelpRequest) {
     for (const [token, entry] of this.entries) if (entry.expires <= Date.now()) this.entries.delete(token);
     while (this.entries.size >= 200) this.entries.delete(this.entries.keys().next().value!);
     const token = crypto.randomBytes(24).toString('hex');
@@ -88,12 +95,12 @@ export class HelpCards {
       tag: 'button', text: { tag: 'plain_text', content: label }, type,
       value: { action: 'help.select', token, choice: register(id, action) },
     });
-    const titles = { main: '帮助与操作', sessions: '切换会话', permissions: 'Codex 权限设置', details: '更多用法' };
+    const titles = { main: help?.title || defaultTitle, sessions: '切换会话', permissions: 'Codex 权限设置', details: '更多用法' };
     const card: Card = { config: { wide_screen_mode: true }, header: { title: { tag: 'plain_text', content: titles[page] }, template: 'blue' }, elements: [] };
     const description = (text: string) => card.elements.push({ tag: 'div', text: { tag: 'plain_text', content: text } });
-    let fallback = CHAT_HELP;
+    let fallback = helpText(help, page === 'details');
     if (page === 'main') {
-      description(`直接发送消息开始任务。当前会话：${sessions.some(s => s.key === key) ? key.slice(0, 8) : '尚未建立'} · ${running ? '执行中 / 排队中' : '空闲'}。`);
+      description(`${help?.intro || defaultIntro}\n当前会话：${sessions.some(s => s.key === key) ? key.slice(0, 8) : '尚未建立'} · ${running ? '执行中 / 排队中' : '空闲'}。`);
       card.elements.push({ tag: 'action', actions: [
         button('查看用量', 'usage', { command: '/usage' }), button('切换模型', 'models', { command: '/models' }), button('切换会话', 'sessions', { page: 'sessions' }),
       ] }, { tag: 'action', actions: [
@@ -118,7 +125,7 @@ export class HelpCards {
         value: register(s.key, { command: `/session ${s.key.slice(0, 8)}` }) }));
       if (options.length) card.elements.push({ tag: 'action', actions: [{ tag: 'select_static', placeholder: { tag: 'plain_text', content: '选择会话' }, options, value: { action: 'help.select', token } }] });
       fallback = shown.length ? shown.map(s => `/session ${s.key.slice(0, 8)} · ${s.running ? '执行中 / 排队中' : '空闲'}`).join('\n') : '尚未建立会话，直接发送消息即可开始。';
-    } else { description(CHAT_HELP_DETAILS); fallback = CHAT_HELP_DETAILS; }
+    } else { description(fallback); }
     if (page !== 'main') card.elements.push({ tag: 'action', actions: [button('返回帮助', 'back', { page: 'main' })] });
     description('仅发起人可用，10 分钟有效。重复操作或切换会话后，请重新发送 /help。');
     return { token, entry, card, fallback };

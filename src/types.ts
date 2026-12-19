@@ -27,10 +27,17 @@ export interface BotMetadata {
   workspaceMode?: string;
   archived?: boolean;
 }
+export interface HelpSettings { title?: string; intro?: string; details?: string }
+export interface GuestDocument { name: string; text: string }
+export interface BotProfile {
+  name?: string; cwd?: string; persona?: string; systemPrompt?: string; instructionsFile?: string;
+  help?: HelpSettings; guestRepos: string[]; guestDocs: GuestDocument[];
+}
 export interface RuntimeConfig {
+  help?: HelpSettings;
   feishu?: { appId?: string; appSecret?: string; domain?: string; allowedUsers?: string[]; enabled?: boolean };
   project?: { path?: string; name?: string; workspaceMode?: 'per-session-worktree' | 'project-directory' };
-  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; historyChats?: string[]; guestRepos?: string[] };
+  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; historyChats?: string[]; guestRepos?: string[]; guestDocs?: GuestDocument[] };
   weixin?: { enabled?: boolean };
   agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode;
     escalationUserId?: string; persona?: string; systemPrompt?: string; instructionsFile?: string };

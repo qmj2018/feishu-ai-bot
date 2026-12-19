@@ -187,3 +187,12 @@ test('deployment rejects mixing an existing project with a remote workspace sour
   await assert.rejects(deploy({ ...options, repo: 'https://git.example/team/project.git' }, dependencies), /不能与/);
   assert.equal(calls.length, 0);
 });
+
+test('deployment passes the bot profile only to setup', async () => {
+  const { calls, dependencies } = fixture();
+  await deploy({ ...options, profilePath: '/example/bot.json' }, dependencies);
+  const uses = calls.filter(call => call.args.includes('--profile'));
+  assert.equal(uses.length, 1);
+  assert.equal(uses[0].args[1], 'setup');
+  assert.deepEqual(uses[0].args.slice(-2), ['--profile', '/example/bot.json']);
+});

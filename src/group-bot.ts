@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { guestContextKey, hasGuestKnowledge } from './group-defaults.js';
+import type { GuestAnswer } from './group-guest.js';
 import path from 'node:path';
 import { TaskScheduler } from './task-scheduler.js';
 import { saveJson } from './storage.js';
@@ -6,9 +8,6 @@ import type { ChatMessage, RuntimeConfig } from './types.js';
 
 type Peer = { id: string; name: string };
 type Grant = { inviter: string; peers: Peer[] };
-type BotAnswer = (question: string, repos: string[], signal: AbortSignal,
-  agents?: RuntimeConfig['agents']) => Promise<string>;
-
 const botId = /^(?:ou|cli|on|u)_[A-Za-z0-9_-]{1,100}$/;
 
 export class GroupBots {
@@ -17,7 +16,7 @@ export class GroupBots {
   private active = new Map<string, AbortController>();
   private recent = new Map<string, number[]>();
   constructor(root: string, private config: () => RuntimeConfig | undefined,
-    private send: (id: string, text: string) => Promise<unknown>, private answer: BotAnswer,
+    private send: (id: string, text: string) => Promise<unknown>, private answer: GuestAnswer,
     private internal: (chat: string) => Promise<boolean> = async () => false,
     private now: () => number = Date.now, private scheduler = new TaskScheduler()) {
     this.file = path.join(root, 'group-bots.json');
@@ -50,8 +49,7 @@ export class GroupBots {
   allowed(chat: string, senderIds: string[], config = this.config()) {
     const grant = this.grants.get(chat);
     return !!grant && !!config?.feishu?.allowedUsers?.includes(grant.inviter)
-      && Array.isArray(config.group?.guestRepos) && config.group.guestRepos.length > 0
-      && config.group.guestRepos.every(repo => typeof repo === 'string' && path.isAbsolute(repo))
+      && hasGuestKnowledge(config.group)
       && senderIds.some(id => grant.peers.some(peer => peer.id === id));
   }
   private rateLimited(chat: string, senderIds: string[]) {
@@ -78,7 +76,7 @@ export class GroupBots {
     }
     const controller = new AbortController();
     this.active.set(chat, controller);
-    const repos = config.group!.guestRepos!;
+    const context = guestContextKey(config);
     try {
       await this.scheduler.run({ signal: controller.signal }, async () => {
         const valid = async () => {
@@ -86,11 +84,11 @@ export class GroupBots {
           const latest = this.config();
           return !controller.signal.aborted && latest && this.grants.get(chat) === grant
             && this.allowed(chat, senderIds, latest)
-            && JSON.stringify(latest.group?.guestRepos) === JSON.stringify(repos);
+            && guestContextKey(latest) === context;
         };
         if (!await valid()) return;
         let result: string;
-        try { result = await this.answer(text, repos, controller.signal, config.agents); }
+        try { result = await this.answer(text, config.group?.guestRepos ?? [], controller.signal, config.agents, [], config.group?.guestDocs); }
         catch { result = '机器人协作问答暂时不可用，请稍后重试。'; }
         if (await valid()) await this.send(id, result);
       });

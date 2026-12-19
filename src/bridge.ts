@@ -42,10 +42,10 @@ import { createGroupMentionResolver } from './mention-reply.js';
 import { answerGuest, GroupGuests } from './group-guest.js';
 import { MAX_CONCURRENT_TASKS, MAX_SESSION_TASKS, TaskScheduler } from './task-scheduler.js';
 import { GroupBots } from './group-bot.js';
-import { groupDefaults } from './group-defaults.js';
+import { groupDefaults, hasGuestKnowledge, NO_GUEST_KNOWLEDGE } from './group-defaults.js';
 import { GroupInbox, canReadHistory, historyLookup } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
-import { CHAT_HELP, CHAT_HELP_DETAILS, HelpCards, type HelpPage } from './chat-help.js';
+import { helpText, HelpCards, type HelpPage } from './chat-help.js';
 import { buildAgentPrompt } from './agent-instructions.js';
 
 const connectRuntime = (options: AgentOptions & { cwd: string }) => options.provider === 'claude' ? connectClaude(options) : connectAgent(options);
@@ -234,8 +234,7 @@ export class Bridge {
         if (chats !== undefined && (!Array.isArray(chats) || chats.some(id => typeof id !== 'string'))) return false;
       }
       this.config = { ...this.config, feishu: { ...this.config.feishu, allowedUsers: latest.feishu.allowedUsers },
-        group: { ...this.config.group, listenChats: latest.group?.listenChats || [],
-          historyChats: latest.group?.historyChats || [], guestRepos: groupDefaults(latest.group).guestRepos },
+        help: latest.help, group: groupDefaults(latest.group),
         agents: { ...this.config.agents, escalationUserId: latest.agents?.escalationUserId, persona: latest.agents?.persona, systemPrompt: latest.agents?.systemPrompt,
           instructionsFile: latest.agents?.instructionsFile } };
       this.guests.refresh(this.config);
@@ -276,6 +275,9 @@ export class Bridge {
         await this.send(m.id, '仅可在已核实的内部群开启只读问答。'); return;
       }
       if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+      if (on && !hasGuestKnowledge(this.config.group)) {
+        await this.send(m.id, NO_GUEST_KNOWLEDGE); return;
+      }
       this.guests.membership({ chat_id: m.chat, create_time: time, operator_id: { open_id: m.owner }, external: false }, on);
     }
     await this.send(m.id, this.guests.allowed(m.chat) ? '本群已开启只读问答。' : '本群未开启只读问答。');
@@ -293,6 +295,10 @@ export class Bridge {
       }
       if (!await this.isInternalGroup(m.chat)) {
         await this.send(m.id, '仅可在已核实的内部群开启机器人协作。'); return;
+      }
+      if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+      if (!hasGuestKnowledge(this.config.group)) {
+        await this.send(m.id, NO_GUEST_KNOWLEDGE); return;
       }
       this.botPeers.update(m.chat, m.owner, peers, true);
     } else if (action === 'off') this.botPeers.update(m.chat, m.owner, peers, false);
@@ -380,10 +386,10 @@ export class Bridge {
     return '已切换到项目 ' + name + '，后续任务使用会话 ' + next.slice(0, 8) + '。已开始的任务继续执行。';
   }
   async showHelp(m: ChatMessage, key: string, scopeKey: string, page: HelpPage = 'main') {
-    if (!this.sendCard) { await this.send(m.id, page === 'details' ? CHAT_HELP_DETAILS : CHAT_HELP); return; }
+    if (!this.sendCard) { await this.send(m.id, helpText(this.config.help, page === 'details')); return; }
     const sessions = Object.entries(this.state.sessions).filter(([id, session]) => id === scopeKey || session.scopeKey === scopeKey)
       .map(([id]) => ({ key: id, running: this.queues.has(id) }));
-    const { token, entry, card, fallback } = this.helpCards.create({ message: m, key, scopeKey, page, sessions, running: this.queues.has(key),
+    const { token, entry, card, fallback } = this.helpCards.create({ help: this.config.help, message: m, key, scopeKey, page, sessions, running: this.queues.has(key),
       codexMode: this.state.sessions[key]?.codexMode || this.config.agents?.codexMode || 'read-only' });
     try { entry.messageId = await this.sendCard(m.id, card); }
     catch { this.helpCards.entries.delete(token); await this.send(m.id, fallback); }

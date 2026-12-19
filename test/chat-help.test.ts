@@ -167,3 +167,23 @@ test('help respects whitelist, group mentions and message deduplication', async 
   await Promise.resolve();
   assert.deepEqual(replies, [{ id: 'mentioned', text: CHAT_HELP }]);
 });
+
+test('scenario help renders on cards, in plain text and after card delivery failure', async t => {
+  const { bridge, event, replies } = fixture(t);
+  const help = { title: '会议助手', intro: '发来会议记录。', details: '可以提取待办。' };
+  bridge.config.help = help;
+  bridge.handle(event('text', '/help'));
+  assert.ok(replies[0].text.startsWith(help.title + '\n' + help.intro));
+  assert.match(replies[0].text, /\/permissions/);
+  const cards = [];
+  bridge.sendCard = async (_id, card) => { cards.push(card); return 'card'; };
+  bridge.handle(event('main', '/help'));
+  bridge.handle(event('details', '/help all'));
+  assert.equal(cards[0].header.title.content, help.title);
+  assert.ok(cards[0].elements[0].text.content.includes(help.intro));
+  assert.ok(cards[1].elements[0].text.content.startsWith(help.details));
+  bridge.sendCard = async () => { throw Error('offline'); };
+  bridge.handle(event('fallback', '/help all')); await Promise.resolve();
+  assert.equal(replies.at(-1).text, cards[1].elements[0].text.content);
+  assert.doesNotMatch(CHAT_HELP_DETAILS, /海报|小说/);
+});

@@ -98,3 +98,26 @@ test('revoking bot access aborts an in-flight answer and suppresses late deliver
   finish('迟到结果'); await tick();
   assert.ok(!f.sent.some(([, text]) => text === '迟到结果'));
 });
+
+test('peer bots require an explicit source and do not send answers after a document changes', async t => {
+  const f = fixture(t);
+  f.config.group.guestRepos = [];
+  const docs = [{ name: 'guide.txt', text: '公开资料' }];
+  let finish;
+  const bridge = f.make({ guestAnswer: async (_question, repos, _signal, _agents, _history, documents) => {
+    assert.deepEqual(repos, []);
+    assert.deepEqual(documents, docs);
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const enable = () => bridge.handle(f.owner('/bot-access on', [{ id: 'ou_peer', name: 'Peer' }]));
+  enable(); await tick();
+  assert.deepEqual(bridge.botPeers.peers('oc_group'), []);
+  assert.match(f.sent.at(-1)[1], /尚未配置公开资料/);
+  Object.assign(f.config.group, { guestDocs: docs });
+  enable(); await tick();
+  f.sent.length = 0;
+  bridge.handle(f.bot()); await tick();
+  docs[0].text = '更新资料';
+  finish('old'); await tick();
+  assert.deepEqual(f.sent, []);
+});

@@ -92,3 +92,59 @@ test('restarting with the same directory retains session IDs and selected permis
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(f.read('sessions.json'), state);
 });
+
+test('each bot imports its own profile, preserves it on restart, and archives grants when switching workspace', t => {
+  const first = fixture(t), second = fixture(t);
+  const profile = path.join(first.root, 'profile.json');
+  const settings = { name: '团队助手', cwd: path.relative(first.root, first.project), persona: '团队助理',
+    prompt: '给出依据', agentsFile: 'private.md', guestFiles: ['faq.txt'], help: { title: '帮助', intro: '发来材料' } };
+  fs.writeFileSync(profile, JSON.stringify(settings));
+  fs.writeFileSync(path.join(first.root, 'private.md'), '私人规则');
+  fs.writeFileSync(path.join(first.root, 'faq.txt'), '公开资料');
+  const apply = first.invoke('configure', '--profile', profile, '--persona', '管理员指定');
+  assert.equal(apply.status, 0, apply.stderr);
+  assert.doesNotMatch(apply.stdout + apply.stderr, /私人规则|公开资料|test-secret/);
+  const config = first.read('feishu-runtime.json');
+  assert.deepEqual(config.project, { path: fs.realpathSync(first.project), workspaceMode: 'project-directory', name: settings.name });
+  assert.equal(first.read('runtime.json').displayName, settings.name);
+  assert.equal(config.agents.persona, '管理员指定');
+  assert.equal(config.agents.systemPrompt, settings.prompt);
+  assert.equal(config.agents.instructionsFile, path.join(first.root, 'private.md'));
+  assert.deepEqual(config.group.guestDocs, [{ name: 'faq.txt', text: '公开资料' }]);
+  assert.deepEqual(config.group.guestRepos, []);
+  assert.deepEqual(config.help, settings.help);
+  assert.equal(config.feishu.appSecret, 'test-secret');
+  fs.unlinkSync(profile);
+  fs.unlinkSync(path.join(first.root, 'faq.txt'));
+  const grants = ['group-guests.json', 'group-bots.json'];
+  for (const name of grants) fs.writeFileSync(path.join(first.root, name), '{"old":true}');
+  assert.equal(first.invoke('configure', '--codex-mode', 'agent').status, 0);
+  assert.deepEqual(first.read('feishu-runtime.json').group, config.group);
+  assert.equal(first.read('feishu-runtime.json').project.path, fs.realpathSync(first.project));
+  for (const name of grants) assert.deepEqual(first.read(name), { old: true });
+  assert.equal(second.invoke('restart', '--cwd', second.project).status, 0);
+  assert.equal(second.read('feishu-runtime.json').help, undefined);
+  assert.deepEqual(second.read('feishu-runtime.json').group.guestRepos, []);
+  const changed = first.invoke('restart', '--cwd', second.project);
+  assert.equal(changed.status, 0, changed.stderr);
+  const next = first.read('feishu-runtime.json');
+  assert.equal(next.help, undefined);
+  assert.equal(next.agents.persona, undefined);
+  assert.equal(next.agents.instructionsFile, undefined);
+  assert.equal(next.group.guestDocs, undefined);
+  assert.deepEqual(next.feishu, config.feishu);
+  for (const name of grants) {
+    assert.equal(fs.existsSync(path.join(first.root, name)), false);
+    assert.ok(fs.readdirSync(path.join(first.root, 'backups')).some(dir => fs.existsSync(path.join(first.root, 'backups', dir, name))));
+  }
+});
+
+test('invalid profiles fail before a managed service is stopped', t => {
+  const f = fixture(t, true);
+  const profile = path.join(f.root, 'invalid.json');
+  fs.writeFileSync(profile, JSON.stringify({ guestFiles: ['missing.md'] }));
+  const result = f.invoke('restart', '--profile', profile);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /missing.md/);
+  assert.deepEqual(f.calls(), []);
+});

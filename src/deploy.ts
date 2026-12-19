@@ -18,7 +18,7 @@ export interface DeployOptions {
   slug?: string; name?: string; service?: boolean | 'auto' | 'systemd' | 'manual';
   model?: string; proxyMode?: string; timeoutMs?: number; skipInstall?: boolean; env?: Environment;
   feishuMode?: FeishuMode; feishuProfile?: string; updateCodex?: boolean;
-  workspaceMode?: string; codexMode?: string; persona?: string; systemPrompt?: string; instructionsFile?: string;
+  profilePath?: string; workspaceMode?: string; codexMode?: string; persona?: string; systemPrompt?: string; instructionsFile?: string;
 }
 interface DeployDependencies {
   platform?: string; commandRunner?: CommandRunner; check?: typeof preflight;
@@ -54,7 +54,7 @@ export async function prepareRuntime({ slug = DEFAULT_SLUG, model, proxyMode, ti
 export async function deploy({ projectPath, repo, workspaceName, workspaceRoot, branch, slug = DEFAULT_SLUG, name = DEFAULT_DISPLAY_NAME,
   service = true, model, proxyMode, timeoutMs = 30_000, skipInstall = false,
   feishuMode, feishuProfile, updateCodex = false,
-  workspaceMode, codexMode, persona, systemPrompt, instructionsFile,
+  profilePath, workspaceMode, codexMode, persona, systemPrompt, instructionsFile,
   env: inputEnv = process.env }: DeployOptions = {}, dependencies: DeployDependencies = {}) {
   const {
     platform = process.platform, commandRunner = run, check = preflight, createWorkspace = prepareWorkspace,
@@ -141,6 +141,7 @@ export async function deploy({ projectPath, repo, workspaceName, workspaceRoot, 
     stage = "飞书配置和安全基线";
     invoke("setup", "--slug", slug, "--name", name, "--project", project,
       ...(workspaceMode ? ['--workspace-mode', workspaceMode] : []), ...(codexMode ? ['--codex-mode', codexMode] : []),
+      ...(profilePath ? ['--profile', profilePath] : []),
       ...(persona ? ['--persona', persona] : []), ...(systemPrompt ? ['--prompt', systemPrompt] : []),
       ...(instructionsFile ? ['--agents-file', instructionsFile] : []));
     stage = "启动机器人";

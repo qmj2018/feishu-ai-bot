@@ -4,7 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { PROJECT_ROOT } from '../src/paths.js';
 import {
   inspectSecurity,
   preflight,
@@ -112,7 +111,7 @@ test("secureConfig preserves credentials and enforces safe defaults", () => {
   assert.equal(next.permissions.strategy, "ask");
   assert.deepEqual(next.permissions.allowedTools, []);
   assert.equal(next.group.replyPolicy, "mention");
-  assert.deepEqual(next.group.guestRepos, [PROJECT_ROOT]);
+  assert.deepEqual(next.group.guestRepos, []);
   assert.deepEqual(secureConfig({ ...current, group: { guestRepos: [] } }, { projectPath: dir }).group.guestRepos, []);
   assert.deepEqual(secureConfig({ ...current, group: { guestRepos: [dir] } }, { projectPath: dir }).group.guestRepos, [dir]);
   assert.equal(next.shell.enabled, false);

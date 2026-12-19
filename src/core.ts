@@ -1,4 +1,4 @@
-import type { Environment, RunOptions, CommandRunner, RuntimeConfig, BotMetadata, RuntimeStatus, RuntimePaths, PreflightCheck } from "./types.js";
+import type { BotProfile, Environment, RunOptions, CommandRunner, RuntimeConfig, BotMetadata, RuntimeStatus, RuntimePaths, PreflightCheck } from "./types.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -148,20 +148,31 @@ export function readRuntimeConfig(bot: BotMetadata, env: Environment = process.e
   return parseJsonOutput(fs.readFileSync(file, "utf8"), "Runtime 配置");
 }
 
-export function secureConfig<T extends RuntimeConfig>(current: T, { projectPath, displayName = DEFAULT_DISPLAY_NAME,
-  workspaceMode = current.project?.workspaceMode || 'per-session-worktree', codexMode = current.agents?.codexMode || 'read-only',
-  persona = current.agents?.persona, systemPrompt = current.agents?.systemPrompt,
-  instructionsFile = current.agents?.instructionsFile,
-}: { projectPath?: string; displayName?: string; workspaceMode?: string; codexMode?: string;
-  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}): Omit<T, keyof RuntimeConfig> & RuntimeConfig {
+export function secureConfig<T extends RuntimeConfig>(current: T, options: {
+  projectPath?: string; displayName?: string; workspaceMode?: string; codexMode?: string; profile?: BotProfile;
+  persona?: string; systemPrompt?: string; instructionsFile?: string;
+} = {}): Omit<T, keyof RuntimeConfig> & RuntimeConfig {
+  const { profile, projectPath = profile?.cwd || current.project?.path,
+    displayName = profile?.name || current.project?.name || DEFAULT_DISPLAY_NAME,
+    workspaceMode = profile?.cwd && !options.projectPath ? 'project-directory' : current.project?.workspaceMode || 'per-session-worktree',
+    codexMode = current.agents?.codexMode || 'read-only' } = options;
   if (workspaceMode !== 'per-session-worktree' && workspaceMode !== 'project-directory') throw new Error('工作空间模式无效');
   if (codexMode !== 'read-only' && codexMode !== 'agent' && codexMode !== 'agent-full-access') throw new Error('Codex 权限模式无效');
-  validateAgentSettings({ persona, systemPrompt, instructionsFile });
   const project = resolveProjectPath(projectPath, { requireGit: workspaceMode !== 'project-directory' });
+  const changed = !!current.project?.path && current.project.path !== project;
+  const settings = profile ?? (changed ? undefined : current.agents);
+  const { persona = settings?.persona, systemPrompt = settings?.systemPrompt, instructionsFile = settings?.instructionsFile } = options;
+  validateAgentSettings({ persona, systemPrompt, instructionsFile });
+  const group = groupDefaults(current.group);
+  if (profile || changed) {
+    group.guestRepos = profile?.guestRepos ?? [];
+    group.guestDocs = profile?.guestDocs;
+  }
   return {
     ...current,
+    help: profile || changed ? profile?.help : current.help,
     feishu: { ...current.feishu, enabled: true, domain: current.feishu?.domain || "feishu" },
-    group: { ...groupDefaults(current.group), replyPolicy: "mention", defaultMode: "thread" },
+    group: { ...group, replyPolicy: "mention", defaultMode: "thread" },
     weixin: { ...current.weixin, enabled: false },
     project: { path: project, name: displayName, workspaceMode },
     agents: {

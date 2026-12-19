@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { loadBotProfile } from "../src/bot-profile.js";
+import type { BotProfile } from "../src/types.js";
 import type { DeployOptions } from "../src/deploy.js";
 import fs from "node:fs";
 import { format } from "node:util";
@@ -51,11 +53,11 @@ import {
 const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude Code）
 
 用法:
-  feishu-ai-bot preflight [--project <git-dir>] [--json]
+  feishu-ai-bot preflight [--profile <json>] [--cwd <dir>|--project <git-dir>] [--json]
   feishu-ai-bot install
   feishu-ai-bot workspace create --name <name> [--repo <https-or-ssh-url>|--empty]
     [--branch <branch>] [--workspace-root <dir>] [--json]
-  feishu-ai-bot deploy [--slug <slug>] [--cwd <dir>|--project <git-dir>|--repo <url>|--workspace <name>] [--name <name>]
+  feishu-ai-bot deploy [--slug <slug>] [--profile <json>] [--cwd <dir>|--project <git-dir>|--repo <url>|--workspace <name>] [--name <name>]
     [--workspace-mode <per-session-worktree|project-directory>] [--codex-mode <read-only|agent|agent-full-access>]
     [--workspace <name>] [--workspace-root <dir>] [--branch <branch>]
     [--model <id|auto>] [--proxy-mode <auto|env|direct>] [--timeout <seconds>]
@@ -63,10 +65,10 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
     [--feishu-mode <auto|create|existing>] [--feishu-profile <name>] [--update-codex]
   feishu-ai-bot models [--slug <slug>] [--proxy-mode <auto|env|direct>] [--timeout <seconds>]
   feishu-ai-bot probe [--slug <slug>] [--model <id|auto>] [--proxy-mode <auto|env|direct>] [--timeout <seconds>] [--json]
-  feishu-ai-bot run|start|restart [--slug <slug>] [--cwd <dir>|--project <dir>]
+  feishu-ai-bot run|start|restart [--slug <slug>] [--profile <json>] [--cwd <dir>|--project <dir>]
     [--workspace-mode <per-session-worktree|project-directory>] [--codex-mode <read-only|agent|agent-full-access>]
-  feishu-ai-bot setup [--slug <slug>] [--name <name>] [--cwd <dir>|--project <git-dir>]
-  feishu-ai-bot configure [--slug <slug>] [--project <dir>]
+  feishu-ai-bot setup [--slug <slug>] [--profile <json>] [--name <name>] [--cwd <dir>|--project <git-dir>]
+  feishu-ai-bot configure [--slug <slug>] [--profile <json>] [--cwd <dir>|--project <dir>]
     [--workspace-mode <per-session-worktree|project-directory>] [--codex-mode <read-only|agent|agent-full-access>]
     [--persona <text>] [--prompt <text>] [--agents-file <path-to-md>]
   feishu-ai-bot start|stop|restart|status [--slug <slug>]
@@ -85,6 +87,7 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
   feishu-ai-bot service install [--slug <slug>] [--enable-now] [--model <id|auto>] [--proxy-mode <auto|env|direct>] [--timeout <seconds>]
   feishu-ai-bot versions
 
+--profile 指定机器人场景 JSON，配置工作目录、人设、帮助和公开资料。示例见 config/profile.example.json。
 Codex: --codex-path <absolute-path> 或 CODEX_PATH 指定本机客户端，默认 ~/.local/bin/codex。
 优先复用本机已安装 Codex；缺失才安装。升级须显式指定 --update-codex。
 
@@ -110,13 +113,13 @@ function common(args: string[]) {
   };
 }
 
-function workspaceOptions(args: string[]) {
+function workspaceOptions(args: string[], profile?: BotProfile) {
   const workspaceMode = valueAfter(args, '--workspace-mode', args.includes('--cwd') ? 'project-directory' : undefined);
   if (args.includes('--cwd') && workspaceMode !== 'project-directory') throw new Error('--cwd 直接使用目录，不能与 worktree 模式同时使用');
   if (workspaceMode && !['per-session-worktree', 'project-directory'].includes(workspaceMode)) throw new Error('工作空间模式无效');
   const codexMode = valueAfter(args, '--codex-mode');
   if (codexMode && !['read-only', 'agent', 'agent-full-access'].includes(codexMode)) throw new Error('Codex 权限模式无效');
-  return { workspaceMode, codexMode, persona: valueAfter(args, '--persona'),
+  return { profile, workspaceMode, codexMode, persona: valueAfter(args, '--persona'),
     systemPrompt: valueAfter(args, '--prompt'), instructionsFile: valueAfter(args, '--agents-file') };
 }
 
@@ -129,8 +132,7 @@ function writeResult(value: unknown, json = false) {
   else writeStdout(value);
 }
 
-function configure(slug: string, projectPath: string, displayName = DEFAULT_DISPLAY_NAME, modes: { workspaceMode?: string; codexMode?: string;
-  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}) {
+function configure(slug: string, projectPath?: string, displayName?: string, modes: Partial<ReturnType<typeof workspaceOptions>> = {}) {
   const bot = findBot(slug);
   if (!bot) throw new Error(`Runtime 不存在: ${slug}；请先运行 setup`);
   const status = botStatus(slug, { allowFailure: true });
@@ -148,10 +150,8 @@ function configure(slug: string, projectPath: string, displayName = DEFAULT_DISP
   writeStdout(`安全配置已应用到 ${slug}，凭证未输出到终端。`);
 }
 
-function setupRuntime(slug: string, projectPath: string, displayName: string, modes: { workspaceMode?: string; codexMode?: string;
-  persona?: string; systemPrompt?: string; instructionsFile?: string } = {}) {
-  const existing = findBot(slug);
-  const workspaceMode = modes.workspaceMode || (existing && readRuntimeConfig(existing).project?.workspaceMode);
+function setupRuntime(slug: string, projectPath: string, displayName: string, modes: Partial<ReturnType<typeof workspaceOptions>> = {}) {
+  const workspaceMode = modes.workspaceMode;
   resolveProjectPath(projectPath, { requireGit: workspaceMode !== 'project-directory' });
   const { bot, created } = ensureBot(slug, displayName);
   const current = readRuntimeConfig(bot);
@@ -165,16 +165,16 @@ function setupRuntime(slug: string, projectPath: string, displayName: string, mo
   writeStdout(`Code Review skills 已就绪（通用审查 + Codebase 入口）: ${installReviewSkill()}`);
 }
 
-function launchRuntime(command: string, args: string[], slug: string) {
-  const modes = workspaceOptions(args);
-  const override = ['--cwd', '--project', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file'].some(flag => args.includes(flag));
+function launchRuntime(command: string, args: string[], slug: string, profile?: BotProfile) {
+  const modes = workspaceOptions(args, profile);
+  const override = profile || ['--cwd', '--project', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file'].some(flag => args.includes(flag));
   let current, next;
   if (override) {
     const bot = findBot(slug);
     if (!bot) throw new Error(`Runtime 不存在: ${slug}；请先运行 setup`);
     current = readRuntimeConfig(bot);
     next = secureConfig(current, { ...modes, projectPath: valueAfter(args, '--cwd') || valueAfter(args, '--project') || current.project?.path,
-      displayName: current.project?.name || DEFAULT_DISPLAY_NAME });
+      displayName: profile?.name || current.project?.name || DEFAULT_DISPLAY_NAME });
   }
   const unit = systemdUnitName(slug);
   const managed = process.platform === 'linux' && commandExists('systemctl')
@@ -232,6 +232,12 @@ async function main() {
     writeStdout(HELP);
     return;
   }
+  const profilePath = valueAfter(args, '--profile');
+  if (profilePath && !['deploy', 'setup', 'configure', 'run', 'start', 'restart', 'preflight'].includes(command))
+    throw new Error('此命令不支持 --profile');
+  const profile = profilePath ? loadBotProfile(profilePath) : undefined;
+  if (profile?.cwd && !['--cwd', '--project', '--repo', '--workspace'].some(flag => args.includes(flag)))
+    args.push('--cwd', profile.cwd);
   const { slug, projectPath } = common(args);
   if (command === 'peers') {
     if (args[0] !== 'authorize' || args.some((value, index) => index > 0 && value !== '--json' && value !== '--slug' && args[index - 1] !== '--slug'))
@@ -279,7 +285,7 @@ async function main() {
     return;
   }
   if (command === "preflight") {
-    const modes = workspaceOptions(args);
+    const modes = workspaceOptions(args, profile);
     const checks = preflight(projectPath, { env: runtimeOptions(args, slug).env,
       resolveProject: value => resolveProjectPath(value, { requireGit: modes.workspaceMode !== 'project-directory' }) });
     if (args.includes("--json")) writeResult({ ok: checks.every((item) => item.ok), checks }, true);
@@ -321,7 +327,7 @@ async function main() {
   if (command === "deploy") {
     if (args.includes("--help") || args.includes("-h")) { writeStdout(HELP); return; }
     const booleans = new Set(["--skip-install", "--no-service", '--update-codex']);
-    const flags = new Set(["--slug", "--project", '--cwd', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file', "--name", "--model", "--proxy-mode", "--timeout", "--service", "--repo", "--workspace", "--workspace-root", "--branch", "--codex-path", '--feishu-mode', '--feishu-profile', ...booleans]);
+    const flags = new Set(["--slug", '--profile', "--project", '--cwd', '--workspace-mode', '--codex-mode', '--persona', '--prompt', '--agents-file', "--name", "--model", "--proxy-mode", "--timeout", "--service", "--repo", "--workspace", "--workspace-root", "--branch", "--codex-path", '--feishu-mode', '--feishu-profile', ...booleans]);
     for (let index = 0; index < args.length; index++) {
       if (!flags.has(args[index])) throw new Error(`未知部署参数: ${args[index]}`);
       if (!booleans.has(args[index])) { valueAfter(args.slice(index), args[index]); index++; }
@@ -332,15 +338,15 @@ async function main() {
     const options = runtimeOptions(args, slug);
     const bot = commandExists("feishu-runtime") ? findBot(slug) : undefined;
     const current = bot ? readRuntimeConfig(bot) : undefined;
-    const modes = workspaceOptions(args);
+    const modes = workspaceOptions(args, profile);
     await deploy({
       workspaceMode: modes.workspaceMode || current?.project?.workspaceMode, codexMode: modes.codexMode || current?.agents?.codexMode,
-      persona: modes.persona || current?.agents?.persona, systemPrompt: modes.systemPrompt || current?.agents?.systemPrompt,
-      instructionsFile: modes.instructionsFile || current?.agents?.instructionsFile,
+      persona: modes.persona, systemPrompt: modes.systemPrompt, instructionsFile: modes.instructionsFile,
+      profilePath: profilePath && path.resolve(profilePath),
       slug, service: service as DeployOptions["service"], repo: valueAfter(args, "--repo"), workspaceName: valueAfter(args, "--workspace"),
       workspaceRoot: valueAfter(args, "--workspace-root"), branch: valueAfter(args, "--branch"),
       projectPath: valueAfter(args, '--cwd') || valueAfter(args, "--project", args.includes("--repo") || args.includes("--workspace") ? undefined : current?.project?.path || projectPath),
-      name: valueAfter(args, "--name", current?.project?.name || DEFAULT_DISPLAY_NAME),
+      name: valueAfter(args, "--name", profile?.name || current?.project?.name || DEFAULT_DISPLAY_NAME),
       model: valueAfter(args, "--model"), proxyMode: valueAfter(args, "--proxy-mode"),
       timeoutMs: options.timeoutMs, skipInstall: args.includes("--skip-install"),
       feishuMode: valueAfter(args, '--feishu-mode') as FeishuMode | undefined,
@@ -349,18 +355,24 @@ async function main() {
     return;
   }
   if (command === "setup") {
-    const displayName = validateDisplayName(valueAfter(args, "--name", DEFAULT_DISPLAY_NAME));
-    setupRuntime(slug, projectPath, displayName, workspaceOptions(args));
+    const existing = findBot(slug);
+    const current = existing && readRuntimeConfig(existing);
+    const displayName = validateDisplayName(valueAfter(args, "--name", profile?.name || current?.project?.name || DEFAULT_DISPLAY_NAME));
+    const directory = valueAfter(args, '--cwd') || valueAfter(args, '--project') || current?.project?.path || projectPath;
+    const modes = workspaceOptions(args, profile);
+    modes.workspaceMode ??= current?.project?.workspaceMode;
+    setupRuntime(slug, directory, displayName, modes);
     writeStdout(`配置完成。下一步运行: feishu-ai-bot start --slug ${slug}`);
     return;
   }
   if (command === "configure") {
-    configure(slug, projectPath, DEFAULT_DISPLAY_NAME, workspaceOptions(args));
+    const name = valueAfter(args, '--name');
+    configure(slug, valueAfter(args, '--cwd') || valueAfter(args, '--project'), name && validateDisplayName(name), workspaceOptions(args, profile));
     return;
   }
   if (["run", "start", "stop", "restart"].includes(command)) {
     Object.assign(process.env, resolveServiceEnvironment({ previous: readServiceEnvironment(slug) }));
-    launchRuntime(command, args, slug);
+    launchRuntime(command, args, slug, profile);
     return;
   }
   if (command === "status") {
