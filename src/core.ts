@@ -7,6 +7,7 @@ import { PROJECT_ROOT } from "./paths.js";
 import { localCodexPath } from "./local-codex.js";
 import { APP_ID, APP_DISPLAY_NAME } from './identity.js';
 import { validateAgentSettings } from './agent-instructions.js';
+import { groupDefaults } from './group-defaults.js';
 
 export const BRIDGE_VERSION = "0.3.0";
 export const CODEX_ACP_VERSION = "1.6.2";
@@ -160,7 +161,7 @@ export function secureConfig<T extends RuntimeConfig>(current: T, { projectPath,
   return {
     ...current,
     feishu: { ...current.feishu, enabled: true, domain: current.feishu?.domain || "feishu" },
-    group: { ...current.group, replyPolicy: "mention", defaultMode: "thread" },
+    group: { ...groupDefaults(current.group), replyPolicy: "mention", defaultMode: "thread" },
     weixin: { ...current.weixin, enabled: false },
     project: { path: project, name: displayName, workspaceMode },
     agents: {

@@ -146,18 +146,21 @@ test('card failure offers text choices, only the original owner and thread can s
 test('parallel capacity is checked before consuming a choice, and cancel affects only the selected session', async t => {
   const f = fixture(t);
   await f.send('original');
-  for (let i = 1; i <= 3; i++) { await f.send(`parallel ${i}`); await f.choose('parallel'); }
-  assert.equal(f.bridge.active.size, 4);
-  await f.send('fifth');
+  for (let i = 1; i <= 9; i++) { await f.send(`parallel ${i}`); await f.choose('parallel'); }
+  assert.equal(f.bridge.active.size, 10);
+  await f.send('eleventh');
   const pending = f.selection();
   assert.equal((await f.choose('parallel')).toast.type, 'error');
   assert.ok(f.bridge.busyTasks.entries.has(pending.token));
   await f.send('/cancel');
-  assert.equal(f.bridge.active.size, 3);
+  assert.equal(f.bridge.active.size, 9);
   assert.ok(f.bridge.queues.has(Object.keys(f.bridge.state.sessions)[0]));
   assert.equal((await f.choose('parallel')).toast.type, 'info');
-  assert.equal(f.bridge.active.size, 4);
-  for (const text of ['original', 'parallel 1', 'parallel 2', 'fifth']) await f.finish(text);
+  assert.equal(f.bridge.active.size, 10);
+  await f.finish('original');
+  for (let i = 1; i <= 8; i++) await f.finish(`parallel ${i}`);
+  await f.finish('eleventh');
+  assert.equal(f.bridge.queues.size, 0);
 });
 
 test('approval cancellation is scoped to one parallel session', async () => {
@@ -171,4 +174,77 @@ test('approval cancellation is scoped to one parallel session', async () => {
   const token = [...broker.pending.keys()][0];
   broker.answer(`/approve ${token}`, 'owner', 'chat');
   assert.equal((await second).outcome.outcome, 'selected');
+});
+
+test('directory writers serialize, can cancel before start and recheck access at admission', async t => {
+  const f = fixture(t);
+  Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
+  f.restart();
+  await f.send('writer');
+  await f.send('second', 'other');
+  assert.equal(f.calls.length, 1);
+  assert.match(f.replies.at(-1).text, /自动排队/);
+  await f.send('/cancel', 'other');
+  await f.send('retry', 'other');
+  assert.equal(f.calls.length, 1);
+  await f.finish('writer');
+  assert.equal(f.calls.length, 2);
+  assert.ok(f.calls[1].cwd === f.calls[0].cwd);
+  await f.send('denied');
+  f.options.config.feishu.allowedUsers = ['other'];
+  await f.finish('retry');
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.bridge.queues.size, 0);
+});
+
+test('named projects use independent routes and serialize overlapping root writes', async t => {
+  const f = fixture(t);
+  Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
+  f.restart();
+  const root = f.options.config.project.path;
+  await f.send('/project ../outside');
+  assert.match(f.replies.at(-1).text, /用法/);
+  fs.symlinkSync(f.options.root, path.join(root, 'link'));
+  await f.send('/project link');
+  assert.match(f.replies.at(-1).text, /切换失败/);
+  await f.send('/project 小说');
+  await f.send('chapter');
+  await f.send('/project Poster');
+  await f.send('poster');
+  assert.deepEqual(f.calls.map(c => c.cwd), [path.join(root, '小说'), path.join(root, 'Poster')]);
+  await f.send('/project .');
+  await f.send('root');
+  await f.finish('chapter');
+  assert.equal(f.calls.length, 2);
+  await f.finish('poster');
+  assert.equal(f.calls[2].cwd, root);
+  await f.finish('root');
+  f.restart();
+  await f.send('/project 小说');
+  await f.send('continue');
+  assert.equal(f.calls[3].sessionId, f.calls[0].assignedId);
+  await f.finish('continue');
+  await f.send('/new');
+  await f.send('reset');
+  assert.equal(f.calls[4].cwd, f.calls[0].cwd);
+  assert.equal(f.calls[4].sessionId, undefined);
+  await f.finish('reset');
+});
+
+test('a waiting root writer takes priority and cancelling it releases independent child writers immediately', async t => {
+  const f = fixture(t);
+  Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
+  f.restart();
+  await f.send('/project First');
+  await f.send('chapter');
+  await f.send('root', 'other');
+  await f.send('/project Second');
+  await f.send('poster');
+  assert.equal(f.calls.length, 1);
+  await f.send('/cancel', 'other');
+  assert.equal(f.calls.length, 2);
+  assert.equal(path.basename(f.calls[1].cwd), 'Second');
+  await f.finish('chapter');
+  await f.finish('poster');
+  assert.equal(f.bridge.queues.size, 0);
 });

@@ -75,6 +75,7 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
   feishu-ai-bot mr prepare <Codebase-MR-URL> [--json]
   feishu-ai-bot skill install
   feishu-ai-bot users list|add|remove [ou_open_id ...] [--slug <slug>] [--json]
+  feishu-ai-bot history-groups list|add|remove [oc_chat_id ...] [--slug <slug>] [--json]
   feishu-ai-bot groups list|add|remove [oc_chat_id ...] [--slug <slug>] [--json]
   feishu-ai-bot groups messages <oc_chat_id> [--limit <1-100>] [--slug <slug>] [--json]
   feishu-ai-bot groups authorize [--slug <slug>]
@@ -243,7 +244,7 @@ async function main() {
     });
     writeResult({ slug, status: 'published', permission: 'im:message.group_at_msg.include_bot:readonly' }, true); return;
   }
-  if (command === 'users' || command === 'groups') {
+  if (command === 'users' || command === 'groups' || command === 'history-groups') {
     const action = args[0] || 'list';
     const ids: string[] = [];
     for (let index = 1; index < args.length; index++) {

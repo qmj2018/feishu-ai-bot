@@ -30,7 +30,7 @@ export interface BotMetadata {
 export interface RuntimeConfig {
   feishu?: { appId?: string; appSecret?: string; domain?: string; allowedUsers?: string[]; enabled?: boolean };
   project?: { path?: string; name?: string; workspaceMode?: 'per-session-worktree' | 'project-directory' };
-  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; guestRepos?: string[] };
+  group?: { replyPolicy?: string; defaultMode?: string; listenChats?: string[]; historyChats?: string[]; guestRepos?: string[] };
   weixin?: { enabled?: boolean };
   agents?: { defaultAgent?: string; enableAutoStart?: boolean; acpInitializeTimeoutMs?: number; codexMode?: CodexMode;
     escalationUserId?: string; persona?: string; systemPrompt?: string; instructionsFile?: string };
@@ -96,6 +96,10 @@ export interface ChatMessage {
   notifyIds?: string[];
   mentionCandidates?: { id: string; name: string }[];
   parentId?: string;
+  mentionOnly?: boolean;
+  createdAt?: number;
+  threadId?: string;
+  rootId?: string;
   imageKey?: string;
   multiple?: boolean;
   owner: string;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { TaskScheduler } from './task-scheduler.js';
 import { saveJson } from './storage.js';
 import type { ChatMessage, RuntimeConfig } from './types.js';
 
@@ -18,7 +19,7 @@ export class GroupBots {
   constructor(root: string, private config: () => RuntimeConfig | undefined,
     private send: (id: string, text: string) => Promise<unknown>, private answer: BotAnswer,
     private internal: (chat: string) => Promise<boolean> = async () => false,
-    private now: () => number = Date.now) {
+    private now: () => number = Date.now, private scheduler = new TaskScheduler()) {
     this.file = path.join(root, 'group-bots.json');
     if (fs.existsSync(this.file)) {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
@@ -79,13 +80,20 @@ export class GroupBots {
     this.active.set(chat, controller);
     const repos = config.group!.guestRepos!;
     try {
-      let result: string;
-      try { result = await this.answer(text, repos, controller.signal, config.agents); }
-      catch { result = '机器人协作问答暂时不可用，请稍后重试。'; }
-      const latest = this.config();
-      if (!controller.signal.aborted && await this.internal(chat) && latest && this.grants.get(chat) === grant
-        && this.allowed(chat, senderIds, latest)
-        && JSON.stringify(latest.group?.guestRepos) === JSON.stringify(repos)) await this.send(id, result);
+      await this.scheduler.run({ signal: controller.signal }, async () => {
+        const valid = async () => {
+          if (controller.signal.aborted || !await this.internal(chat)) return false;
+          const latest = this.config();
+          return !controller.signal.aborted && latest && this.grants.get(chat) === grant
+            && this.allowed(chat, senderIds, latest)
+            && JSON.stringify(latest.group?.guestRepos) === JSON.stringify(repos);
+        };
+        if (!await valid()) return;
+        let result: string;
+        try { result = await this.answer(text, repos, controller.signal, config.agents); }
+        catch { result = '机器人协作问答暂时不可用，请稍后重试。'; }
+        if (await valid()) await this.send(id, result);
+      });
     } finally { this.active.delete(chat); }
   }
   close() { for (const pending of this.active.values()) pending.abort(); }

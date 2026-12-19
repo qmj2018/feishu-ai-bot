@@ -47,6 +47,10 @@ test('CLI can manage a running bot without stopping it or printing its credentia
   const add = invoke('users', 'add', 'ou_second', 'ou_third');
   assert.equal(add.status, 0, add.stderr); assert.deepEqual(JSON.parse(add.stdout).users, ['ou_owner', 'ou_second', 'ou_third']);
   assert.doesNotMatch(add.stdout, /private-secret|appSecret/);
+  assert.equal(invoke('history-groups', 'add', 'oc_group').status, 0);
+  assert.deepEqual(JSON.parse(invoke('history-groups', 'list').stdout).historyChats, ['oc_group']);
+  assert.deepEqual(JSON.parse(invoke('groups', 'list').stdout).groups, []);
+  assert.equal(invoke('history-groups', 'remove', 'oc_group').status, 0);
   assert.equal(invoke('groups', 'add', 'oc_group').status, 0);
   assert.deepEqual(JSON.parse(invoke('groups', 'list').stdout).groups, ['oc_group']);
   assert.equal(invoke('groups', 'messages', 'oc_group', '--limit', '20').status, 0);

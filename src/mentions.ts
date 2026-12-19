@@ -1,3 +1,4 @@
+import { postContent } from './incoming-image.js';
 import { randomBytes } from 'node:crypto';
 import type { Client } from '@larksuiteoapi/node-sdk';
 import type { ChatMessage, FeishuMessageEvent } from './types.js';
@@ -40,20 +41,41 @@ export function resolveMentions(input: string, mentions: Mention[], botId?: stri
 }
 
 type Candidate = { id: string; name: string };
-type Lookup = (chat: string, parent: string) => Promise<Candidate[]>;
+type Quote = { text: string; imageKey?: string; multiple?: boolean };
+type Lookup = (chat: string, parent: string) => Promise<{ people: Candidate[]; quote?: Quote }>;
+
+function quotedContent(type?: string, content?: string): Quote | undefined {
+  if (!content || !['text', 'image', 'post'].includes(type || '')) return;
+  try {
+    const body = JSON.parse(content);
+    const post = type === 'post' ? postContent(body) : undefined;
+    const keys = type === 'image' ? [body.image_key] : post?.keys || [];
+    const imageKey = keys[0];
+    if (keys.length && (typeof imageKey !== 'string' || !/^[\w-]{1,256}$/.test(imageKey))) return;
+    const raw = type === 'text' ? body.text : post?.text || '';
+    if (typeof raw !== 'string' || (!raw.trim() && !imageKey)) return;
+    const text = raw.length > 12000 ? raw.slice(0, 12000) + '…（已截断）' : raw;
+    return { text, imageKey, multiple: keys.length > 1 };
+  } catch { return; }
+}
 
 // Read only the quoted message and, for this bot's results, the original task.
 export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, botId: string, appId: string): Lookup {
   return async (chat, parent) => {
     const people: Candidate[] = [];
+    let quote: Quote | undefined;
     let id = parent;
     for (let depth = 0; depth < 2; depth++) {
-      const response = await api.get({ path: { message_id: id }, params: { user_id_type: 'open_id', with_sender_name: true } });
+      const response = await api.get({ path: { message_id: id }, params: { user_id_type: 'open_id', with_sender_name: true } })
+        .catch(() => undefined);
+      if (!response) break;
       const item = response.data?.items?.find(row => row.message_id === id);
       if (response.code || !item || item.chat_id !== chat || item.deleted) break;
       const sender = item.sender;
       const own = sender?.sender_type === 'app' && (sender.id === appId || sender.open_bot_id === botId);
       if (!own && sender?.sender_type !== 'user') break;
+      // Only the direct parent supplies content. A second lookup is for attribution alone.
+      if (!depth) quote = quotedContent(item.msg_type, item.body?.content);
       if (!own && sender?.id_type === 'open_id')
         people.push({ id: sender.id, name: (depth ? '任务发起人 ' : '被回复消息的作者 ') + (sender.sender_name || '') });
       for (const member of item.mentions || []) {
@@ -62,11 +84,11 @@ export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, bot
       if (!own || !item.parent_id) break;
       id = item.parent_id;
     }
-    return people;
+    return { people, quote };
   };
 }
 
-export async function mentionPlan(m: ChatMessage, botId?: string, lookup?: Lookup, previous: Candidate[] = []) {
+export function mentionPlan(m: ChatMessage, botId?: string, quotedPeople: Candidate[] = [], previous: Candidate[] = []) {
   const people = new Map<string, string>();
   const add = ({ id, name }: Candidate) => {
     if (id === botId || !/^ou_[\w-]{1,100}$/.test(id)) return;
@@ -74,10 +96,7 @@ export async function mentionPlan(m: ChatMessage, botId?: string, lookup?: Looku
   };
   if (!m.privateChat) {
     m.mentionCandidates?.forEach((person, i) => add({ ...person, name: '本条第' + (i + 1) + '个提及 ' + person.name }));
-    if (m.parentId && lookup) {
-      try { (await lookup(m.chat, m.parentId)).forEach(add); }
-      catch { console.warn('无法读取被回复消息，跳过引用成员。'); }
-    }
+    quotedPeople.forEach(add);
   }
   // Carry only direct participants forward once. Never expand a quote into a group directory.
   const current = [...people].map(([id, name]) => ({ id, name }));

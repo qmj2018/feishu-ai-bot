@@ -217,7 +217,7 @@ test('runtime management works in a fresh checkout before SDK dependencies are i
   fs.mkdirSync(path.join(checkout, 'bin'), { recursive: true });
   fs.mkdirSync(path.join(checkout, 'src'));
   fs.writeFileSync(path.join(checkout, 'package.json'), '{"type":"module"}');
-  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/agent-instructions.js', 'src/escalation.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
+  for (const file of ['bin/feishu-runtime.js', 'src/core.js', 'src/group-defaults.js', 'src/agent-instructions.js', 'src/escalation.js', 'src/storage.js', 'src/local-codex.js', 'src/runtime-env.js', 'src/paths.js', 'src/identity.js', 'src/legacy.js']) {
     fs.copyFileSync(new URL('../' + file, import.meta.url), path.join(checkout, file));
   }
   const env = { ...process.env, HOME: root };

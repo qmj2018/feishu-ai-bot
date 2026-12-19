@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { MAX_CONCURRENT_TASKS, MAX_GUESTS_PER_CHAT, MAX_SESSION_TASKS } from './task-scheduler.js';
 import type { Card, CardCallback, ChatMessage, CodexMode } from './types.js';
 
 export const CHAT_HELP = `帮助与操作
@@ -7,6 +8,7 @@ export const CHAT_HELP = `帮助与操作
 /usage · 查看用量
 /models · 切换模型
 /sessions · 切换会话
+/project · 查看或切换项目子目录
 /permissions · 权限设置
 /new · 新建会话（重置上下文，忙碌时排队）
 /cancel · 停止当前任务（不清空排队任务）
@@ -27,6 +29,7 @@ export const CHAT_HELP_DETAILS = `飞书机器人指令
 /tech-design [PRD 链接、方案链接或需求]：结合当前工作区讨论技术方案。需要成稿时可补充“直接写成评审文档”。
 /cancel：请求取消当前会话正在执行的任务；不取消排队任务或其他并行会话。
 /new：等本会话前面的任务结束后开始新会话，重置上下文及本会话的模型、权限选择。
+/project 查看当前项目，/project 海报 切到工作目录下的海报项目，/project . 返回根目录。仅目录模式支持。
 /sessions（或 /session）：查看你在当前对话、线程中的会话编号和执行状态。
 /session <会话编号>：切换后续消息使用的会话，不中断其他任务。编号为 /sessions 显示的 8 位字符。
 
@@ -53,10 +56,10 @@ full-access 也可写成 agent-full-access。权限设置按会话保存，切�
 /task <令牌> queue：在原会话排队等待。
 /task <令牌> parallel：新建独立上下文并行处理，后续消息切到新会话，原任务继续。
 /task <令牌> discard：取消这条待选择消息，不影响原任务。
-选择有效期 10 分钟，重启后失效。并行会话继承模型和权限；目录模式共享项目文件，worktree 模式使用独立工作目录。
+选择有效期 10 分钟，重启后失效。并行会话继承模型和权限；目录模式中，同一目录或父子目录的可写任务按顺序执行。不同项目或独立 worktree 可并行。
 
 使用说明
-群聊需要 @ 机器人，指令仅对白名单用户生效。每会话最多 3 条运行中/排队任务，全局最多 4 个活跃会话。
+群聊需要 @ 机器人，指令仅对白名单用户生效。每会话最多 ${MAX_SESSION_TASKS} 条运行中/排队任务，机器人同时执行最多 ${MAX_CONCURRENT_TASKS} 个任务，单群访客并发上限为 ${MAX_GUESTS_PER_CHAT}。
 /bot-access on 并真实 @ 指定机器人：允许它在本内部群明确 @ 当前机器人后发起只读问答；/bot-access off 关闭。
 任务执行上限 2 小时，执行中每 5 分钟提醒一次。超时后会保留会话和已有文件修改；切回原会话发送“继续”即可续接，不要用 /new 恢复旧上下文。`;
 

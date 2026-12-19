@@ -21,7 +21,7 @@ export class BusyTasks {
       config: { wide_screen_mode: true },
       header: { title: { tag: 'plain_text', content: '当前会话有任务正在执行' }, template: 'blue' },
       elements: [
-        { tag: 'div', text: { tag: 'plain_text', content: `新消息尚未执行，请选择处理方式（10 分钟内有效）。\n${message.text.slice(0, 300)}\n新会话使用独立上下文，原任务继续执行。${sharedDirectory ? '并行会话共享项目目录，请避免同时修改同一文件。' : '新会话会创建独立 worktree。'}` } },
+        { tag: 'div', text: { tag: 'plain_text', content: `新消息尚未执行，请选择处理方式（10 分钟内有效）。\n${message.text.slice(0, 300)}\n新会话使用独立上下文，原任务继续执行。${sharedDirectory ? '同一目录的可写任务会自动排队。' : '新会话会创建独立 worktree。'}` } },
         { tag: 'action', actions: [{ tag: 'select_static', placeholder: { tag: 'plain_text', content: '选择处理方式' },
           options: [
             { text: { tag: 'plain_text', content: '排队等待当前任务结束' }, value: 'queue' },

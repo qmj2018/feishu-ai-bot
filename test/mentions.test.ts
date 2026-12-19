@@ -81,9 +81,9 @@ test('reply lookup follows only this bot’s result to a same-chat task', async 
       : { sender_type: 'user', id_type: 'open_id', id: 'ou_author', sender_name: '李四' },
   }] } });
   const lookup = replyLookup({ get }, 'ou_bot', 'app');
-  assert.deepEqual(await lookup('group', 'result'), [{ id: 'ou_author', name: '任务发起人 李四' }]);
-  assert.deepEqual(await lookup('other', 'result'), []);
-  assert.deepEqual(await replyLookup({ get }, 'ou_bot', 'other')('group', 'result'), []);
+  assert.deepEqual((await lookup('group', 'result')).people, [{ id: 'ou_author', name: '任务发起人 李四' }]);
+  assert.deepEqual((await lookup('other', 'result')).people, []);
+  assert.deepEqual((await replyLookup({ get }, 'ou_bot', 'other')('group', 'result')).people, []);
 });
 
 test('a conversational request can mention the quoted author via native post without leaking metadata', async t => {
@@ -91,7 +91,7 @@ test('a conversational request can mention the quoted author via native post wit
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const posts = [];
   const bridge = new Bridge({ root, botId: 'ou_bot', config: { ...config, project: { workspaceMode: 'project-directory', path: root } },
-    lookup: async (chat, parent) => chat === 'group' && parent === 'original' ? [{ id: 'ou_author', name: '任务发起人 李四' }] : [],
+    lookup: async (chat, parent) => ({ people: chat === 'group' && parent === 'original' ? [{ id: 'ou_author', name: '任务发起人 李四' }] : [] }),
     send: async () => {}, sendMarkdown: createMarkdownReply({ reply: async payload => {
       posts.push(JSON.parse(payload.data.content).zh_cn.content); return { code: 0 };
     } }),

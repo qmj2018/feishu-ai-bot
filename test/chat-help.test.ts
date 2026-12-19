@@ -21,12 +21,12 @@ function fixture(t) {
 
 test('help responds immediately even when all task queues are occupied, without creating sessions or busy choices', async t => {
   const { bridge, replies, event } = fixture(t);
-  for (let i = 0; i < 4; i++) bridge.queues.set(String(i), { chain: new Promise(() => {}), size: 3 });
+  for (let i = 0; i < 10; i++) bridge.queues.set(String(i), { chain: new Promise(() => {}), size: 3 });
   bridge.handle(event('first', '/help'));
   bridge.handle(event('alias', 'help'));
   await Promise.resolve();
   assert.deepEqual(replies.map(r => r.text), [CHAT_HELP, CHAT_HELP]);
-  assert.equal(bridge.queues.size, 4);
+  assert.equal(bridge.queues.size, 10);
   assert.equal(bridge.busyTasks.entries.size, 0);
   assert.deepEqual(bridge.state.sessions, {});
   assert.ok(CHAT_HELP.length < 3000);

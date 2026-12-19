@@ -6,6 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Bridge } from '../src/bridge.js';
 import { guestSnippets } from '../src/group-guest.js';
+import { PROJECT_ROOT } from '../src/paths.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const invite = { chat_id: 'oc_a', operator_id: { open_id: 'ou_owner' }, create_time: '100', external: false };
@@ -62,6 +63,23 @@ test('owner may enable an existing group, disable immediately, and cannot enable
   external.handle(f.event('/group-access on',{},'ou_owner'));await tick();
   assert.ok(!external.guests.allowed('oc_a'));
 });
+test('missing guest repos default to bot source while explicit disable survives reload', async t => {
+  const f = fixture(t);
+  delete f.config.group.guestRepos;
+  const b = f.make();
+  assert.deepEqual(b.config.group.guestRepos, [PROJECT_ROOT]);
+  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
+  assert.deepEqual(f.sent, [['m1', '本群已开启只读问答。']]);
+  b.handle(f.event('source question')); await tick();
+  assert.deepEqual(f.questions, [['source question', [PROJECT_ROOT]]]);
+  f.config.group.guestRepos = [];
+  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
+  assert.equal(f.sent.at(-1)[1], '本群未开启只读问答。');
+  assert.equal(b.guests.allowed('oc_a'), false);
+  b.handle(f.event('disabled')); await tick();
+  assert.equal(f.questions.length, 1);
+  assert.deepEqual(f.config.group.guestRepos, []);
+});
 test('removal aborts a running answer and prevents late delivery, even if re-invited', async t => {
   const f=fixture(t);let finish, signal;
   const b=f.make({guestAnswer:(_q,_r,s)=>{signal=s;return new Promise(resolve=>{finish=resolve;});}});
@@ -113,4 +131,192 @@ test('changing repositories during the final group check suppresses results from
   await tick();
   assert.equal(f.questions.length, 1);
   assert.equal(f.sent.length, 0);
+});
+
+test('guest typing starts before inference and lasts through delivery, only for accepted questions', async t => {
+  const f = fixture(t), log = [];
+  let finishAnswer, finishSending;
+  const b = f.make({
+    workingReaction: {
+      async add(id) { log.push(['add', id]); return 'own-reaction'; },
+      async remove(id, reaction) { log.push(['remove', id, reaction]); },
+    },
+    guestAnswer: async () => { log.push(['start']); return new Promise(resolve => { finishAnswer = resolve; }); },
+    send: async (id, text) => {
+      if (text === 'answer') {
+        log.push(['send', id]);
+        await new Promise(resolve => { finishSending = resolve; });
+      }
+    },
+  });
+  b.handle(f.event('not granted'));
+  b.guests.membership(invite, true);
+  b.handle(f.event('ordinary', { mentions: [] }));
+  b.handle(f.event('/help'));
+  b.handle(f.event('x'.repeat(2001)));
+  const question = f.event();
+  b.handle(question); b.handle(question);
+  await tick();
+  b.handle(f.event('busy')); await tick();
+  const id = question.message.message_id;
+  assert.deepEqual(log, [['add', id], ['start']]);
+  finishAnswer('answer'); await tick();
+  assert.deepEqual(log.at(-1), ['send', id]);
+  finishSending(); await tick();
+  assert.deepEqual(log, [['add', id], ['start'], ['send', id], ['remove', id, 'own-reaction'], ['add', 'm6'], ['start']]);
+  finishAnswer('next answer'); await tick();
+  assert.deepEqual(log.at(-1), ['remove', 'm6', 'own-reaction']);
+  b.close();
+});
+
+test('revoking guest access cleans up a late reaction without waiting for inference', async t => {
+  const f = fixture(t), removed = [];
+  let finishAdd, finishAnswer;
+  const b = f.make({
+    workingReaction: {
+      add: () => new Promise(resolve => { finishAdd = resolve; }),
+      async remove(id, reaction) { removed.push([id, reaction]); },
+    },
+    guestAnswer: () => new Promise(resolve => { finishAnswer = resolve; }),
+  });
+  b.guests.membership(invite, true);
+  b.handle(f.event()); await tick();
+  assert.equal(typeof finishAnswer, 'function');
+  b.guests.membership({ ...invite, create_time: '200' }, false);
+  finishAdd('late'); await tick();
+  assert.deepEqual(removed, [['m1', 'late']]);
+  finishAnswer('do not send'); await tick();
+  assert.deepEqual(removed, [['m1', 'late']]);
+  assert.deepEqual(f.sent, []);
+});
+
+test('guest typing is removed on answer failure and reaction errors do not block later answers', async t => {
+  const f = fixture(t), removed = [];
+  let attempts = 0;
+  const b = f.make({
+    workingReaction: {
+      async add(id) { if (id === 'm2') throw Error('not available'); return 'own'; },
+      async remove(id) { removed.push(id); if (id === 'm1') throw Error('not available'); },
+    },
+    guestAnswer: async () => { if (!attempts++) throw Error('answer failed'); return 'answer'; },
+  });
+  b.guests.membership(invite, true);
+  for (let i = 0; i < 3; i++) { b.handle(f.event()); await tick(); }
+  assert.match(f.sent[0][1], /暂时不可用/);
+  assert.deepEqual(f.sent.slice(1), [['m2', 'answer'], ['m3', 'answer']]);
+  assert.deepEqual(removed, ['m1', 'm3']);
+});
+
+test('guest follow-ups wait in order, preserve delivered context, and do not block other members', async t => {
+  const f = fixture(t), started = [], reactions = [];
+  let finish;
+  const b = f.make({
+    workingReaction: { async add(id) { reactions.push(id); return id; }, async remove() {} },
+    guestAnswer: async (text, _repos, _signal, _agents, history) => {
+      started.push([text, history]);
+      if (text === 'first') await new Promise<void>(resolve => { finish = resolve; });
+      return 'reply ' + text;
+    },
+  });
+  t.after(() => b.close());
+  b.guests.membership(invite, true);
+  b.handle(f.event('first'));
+  b.handle(f.event('next'));
+  b.handle(f.event('third'));
+  b.handle(f.event('overflow'));
+  b.handle(f.event('another', {}, 'ou_second'));
+  b.handle(f.event('topic', { thread_id: 'topic' }));
+  await tick();
+  assert.deepEqual(started, [['first', []], ['another', []], ['topic', []]]);
+  assert.deepEqual(reactions, ['m1', 'm5', 'm6']);
+  assert.ok(f.sent.some(([id, text]) => id === 'm4' && text.includes('排队')));
+  finish(); await tick();
+  const first = { question: 'first', answer: 'reply first' };
+  assert.deepEqual(started.slice(3), [['next', [first]], ['third', [first, { question: 'next', answer: 'reply next' }]]]);
+  assert.deepEqual(reactions.slice(3), ['m2', 'm3']);
+  assert.deepEqual(b.state.sessions, {});
+  assert.doesNotMatch(fs.readFileSync(b.stateFile, 'utf8'), /first|reply/);
+});
+
+test('guest turns expire after two idle hours, are limited to ten and do not cross chats, grants, repos or restarts', async t => {
+  const f = fixture(t), histories = [];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const options = { guestAnswer: async (_q, _r, _s, _a, history) => { histories.push(history); return 'ok'; } };
+  const b = f.make(options);
+  t.after(() => b.close());
+  b.guests.membership(invite, true);
+  b.guests.membership({ ...invite, chat_id: 'oc_b' }, true);
+  const send = async (text, chat = 'oc_a') => { b.handle(f.event(text, { chat_id: chat })); await tick(); };
+  for (let i = 0; i < 12; i++) await send(String(i));
+  assert.deepEqual(histories.at(-1).map(t => t.question), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
+  await send('other', 'oc_b'); assert.deepEqual(histories.at(-1), []);
+  now += 2 * 60 * 60_000 - 1;
+  await send('still active');
+  assert.equal(histories.at(-1).length, 10);
+  assert.equal(histories.at(-1).at(-1).question, '11');
+  now += 60 * 60_000;
+  await send('refreshed');
+  assert.equal(histories.at(-1).at(-1).question, 'still active');
+  now += 2 * 60 * 60_000;
+  await send('expired'); assert.deepEqual(histories.at(-1), []);
+  b.guests.membership({ ...invite, create_time: '101' }, false);
+  b.guests.membership({ ...invite, create_time: '102' }, true);
+  await send('new grant'); assert.deepEqual(histories.at(-1), []);
+  f.config.group.guestRepos = ['/next'];
+  await send('new repo'); assert.deepEqual(histories.at(-1), []);
+  const restored = f.make(options);
+  restored.handle(f.event('restart')); await tick();
+  assert.deepEqual(histories.at(-1), []);
+  restored.close();
+});
+
+test('revocation cancels all guest sessions and prevents queued questions from restarting', async t => {
+  const f = fixture(t), calls = [], signals = [];
+  const b = f.make({ guestAnswer: async (text, _r, signal) => {
+    calls.push(text); signals.push(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })); return 'late';
+  } });
+  b.guests.membership(invite, true);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) b.handle(f.event(id, {}, 'ou_' + id));
+  b.handle(f.event('queued', {}, 'ou_a'));
+  await tick();
+  assert.deepEqual(calls, ['a', 'b', 'c', 'd', 'e']);
+  b.guests.membership({ ...invite, create_time: '111' }, false);
+  b.guests.membership({ ...invite, create_time: '112' }, true);
+  await tick();
+  assert.equal(signals.filter(s => s.aborted).length, 5);
+  assert.deepEqual(calls, ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(f.sent, []);
+  b.close();
+});
+
+test('guest, peer and owner tasks share ten slots, with five guest slots per group', async t => {
+  const f = fixture(t), running = new Set(), gates = new Map();
+  const work = async text => {
+    running.add(text);
+    await new Promise<void>(resolve => gates.set(text, resolve));
+    running.delete(text);
+    return 'done';
+  };
+  const b = f.make({ config: { ...f.config, project: { path: f.root, workspaceMode: 'project-directory' } },
+    guestAnswer: work, agentFactory: async () => ({ sessionId: 'session', close() {}, async cancel() {},
+      async prompt(text) { await work(text); return { stopReason: 'end_turn' }; } }) });
+  t.after(() => b.close());
+  b.guests.membership(invite, true);
+  b.guests.membership({ ...invite, chat_id: 'oc_b' }, true);
+  b.botPeers.update('oc_a', 'ou_owner', [{ id: 'ou_peer', name: 'peer' }], true);
+  for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) b.handle(f.event(id, {}, 'ou_' + id));
+  for (const id of ['other', 'g', 'h', 'i']) b.handle(f.event(id, { chat_id: 'oc_b' }, 'ou_' + id));
+  b.handle(f.event('owner', {}, 'ou_owner'));
+  await tick();
+  const peer = f.event('peer', {}, 'ou_peer'); peer.sender.sender_type = 'bot';
+  b.handle(peer); await tick();
+  assert.deepEqual(running, new Set(['a', 'b', 'c', 'd', 'e', 'other', 'g', 'h', 'i', 'owner']));
+  gates.get('other')(); await tick();
+  assert.deepEqual(running, new Set(['a', 'b', 'c', 'd', 'e', 'peer', 'g', 'h', 'i', 'owner']));
+  gates.get('b')(); await tick();
+  assert.deepEqual(running, new Set(['a', 'c', 'd', 'e', 'f', 'peer', 'g', 'h', 'i', 'owner']));
+  for (const done of gates.values()) done();
+  await tick(); assert.equal(running.size, 0);
 });
