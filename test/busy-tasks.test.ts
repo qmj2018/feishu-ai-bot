@@ -31,14 +31,14 @@ test('busy choices bind the owner, chat, card, expiry, and original thread for t
   assert.equal(choices.fromText({ ...message, text: `/task ${token} queue` }, 'scope'), null);
 });
 
-function fixture(t, directory = true, cardFailure = false) {
+function fixture(t, directory = true, cardFailure = false, group = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-busy-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = path.join(root, 'project'); fs.mkdirSync(project);
   if (!directory) for (const args of [['init', '-q', project], ['-C', project, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'init']]) assert.equal(spawnSync('git', args).status, 0);
   const calls = [], cards = [], replies = [], gates = new Map();
   let session = 0, messageId = 0;
-  const options = { root: path.join(root, 'runtime'), config: { feishu: { allowedUsers: ['owner', 'other'] },
+  const options = { botId: 'bot', root: path.join(root, 'runtime'), config: { feishu: { allowedUsers: ['owner', 'other'] },
     project: { path: project, workspaceMode: directory ? 'project-directory' as const : 'per-session-worktree' as const } },
     send: async (id, text) => { replies.push({ id, text }); },
     sendCard: async (id, card) => { if (cardFailure) throw new Error('card unavailable'); cards.push({ id, card }); return `card${cards.length}`; },
@@ -54,7 +54,8 @@ function fixture(t, directory = true, cardFailure = false) {
   t.after(async () => { bridge.close(); await flush(); });
   const send = async (text, owner = 'owner', thread = '') => {
     bridge.handle({ sender: { sender_type: 'user', sender_id: { open_id: owner } },
-      message: { message_id: `m${++messageId}`, chat_id: 'chat', chat_type: 'p2p', thread_id: thread, message_type: 'text', content: JSON.stringify({ text }) } });
+      message: { message_id: `m${++messageId}`, chat_id: 'chat', chat_type: group ? 'group' : 'p2p', thread_id: thread,
+        mentions: group ? [{ key: '@bot', id: { open_id: 'bot' } }] : [], message_type: 'text', content: JSON.stringify({ text }) } });
     await flush();
   };
   const selection = () => { const index = cards.length; return { token: cards.at(-1).card.elements[1].actions[0].value.token, id: `card${index}` }; };
@@ -130,8 +131,8 @@ test('discard, foreign callbacks, and expired choices cannot execute a held task
   await f.finish('original');
 });
 
-test('card failure offers text choices, only the original owner and thread can select', async t => {
-  const f = fixture(t, true, true);
+test('card failure offers text choices, only the original owner and group thread can select', async t => {
+  const f = fixture(t, true, true, true);
   await f.send('original'); await f.send('parallel');
   assert.match(f.replies.at(-1).text, /当前会话有任务正在执行/);
   const token = [...f.bridge.busyTasks.entries.keys()][0];

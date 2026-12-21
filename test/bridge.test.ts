@@ -27,6 +27,33 @@ test('event filter requires an allowed human and an exact bot mention in groups'
   assert.equal(acceptedMessage(event('@a hi', { chat_type: 'group', mentions: [{ key: '@a', id: { open_id: 'bot' } }] }), config, 'bot').text, 'hi');
   assert.equal(acceptedMessage(event('hi', { content: 'bad json' }), config, 'bot'), null);
 });
+test('direct replies reuse the active session while group threads keep separate routes', async t => {
+  const root = temporary(t);
+  const resumed = [];
+  const bridge = new Bridge({ root: path.join(root, 'runtime'), botId: 'bot',
+    config: { ...config, project: { path: root, workspaceMode: 'project-directory' } },
+    send: async () => {}, agentFactory: async options => {
+      resumed.push(options.sessionId);
+      return { sessionId: options.sessionId || 's' + resumed.length, close() {}, async cancel() {},
+        async setModel() {}, async prompt() { return { stopReason: 'end_turn' }; } };
+    },
+  });
+  t.after(() => bridge.close());
+  const send = async extra => {
+    bridge.handle(event('hello', { message_id: 'm' + resumed.length, ...extra }));
+    await [...bridge.queues.values()][0].chain;
+  };
+  await send({});
+  await send({ root_id: 'r1', parent_id: 'p1' });
+  await send({ thread_id: 't2', root_id: 'r2' });
+  await send({});
+  const group = { chat_type: 'group', chat_id: 'c2', mentions: [{ key: '@bot', id: { open_id: 'bot' } }] };
+  await send({ ...group, root_id: 'r1' });
+  await send({ ...group, root_id: 'r1', thread_id: 't2' });
+  await send({ ...group, root_id: 'r1' });
+  assert.deepEqual(resumed, [undefined, 's1', 's1', 's1', undefined, undefined, 's5']);
+});
+
 test('images require authorization and group mentions, and captions cannot trigger commands', async t => {
   const root = temporary(t);
   const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';

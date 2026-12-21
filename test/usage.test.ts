@@ -117,12 +117,12 @@ test('/usage responds during a running task, queries only its session, and never
 });
 test('/usage preserves whitelist and thread isolation and supports brand new conversations', async t => {
   const queried = [], replies = [];
-  const bridge = new Bridge({ root: temporary(t), config: { feishu: { allowedUsers: ['owner'] } },
+  const bridge = new Bridge({ botId: 'bot', root: temporary(t), config: { feishu: { allowedUsers: ['owner'] } },
     usageReader: async options => { queried.push(options.sessionId); return {}; },
     send: async (_, text) => { replies.push(text); }, agentFactory: async () => { throw new Error('must not start'); } });
   bridge.state.sessions[keyFor()] = { cwd: '/unused', engineSessions: { codex: sessionId } };
   bridge.handle(event('rejected', '/usage', 'attacker'));
-  bridge.handle(event('thread', '/usage', 'owner', { thread_id: 'new-thread' }));
+  bridge.handle(event('thread', '/usage', 'owner', { chat_type: 'group', thread_id: 'new-thread', mentions: [{ key: '@bot', id: { open_id: 'bot' } }] }));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(queried, [undefined]); assert.match(replies[0], /尚未建立会话/);
   assert.equal(Object.keys(bridge.state.sessions).length, 1); assert.equal(bridge.queues.size, 0);

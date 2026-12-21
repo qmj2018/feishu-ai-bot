@@ -26,7 +26,7 @@ function fixture(t) {
   return { root, options, calls, replies, event, send };
 }
 
-test('permission commands persist per user/chat/thread and apply to resumed Codex sessions', async t => {
+test('private permissions persist per user/chat across replies and apply to resumed Codex sessions', async t => {
   const f = fixture(t);
   let bridge = new Bridge(f.options);
   await f.send(bridge, '/permissions');
@@ -39,8 +39,10 @@ test('permission commands persist per user/chat/thread and apply to resumed Code
   await f.send(bridge, 'resumed task');
   assert.equal(f.calls.at(-1).sessionId, 'codex-session');
   assert.equal(f.calls.at(-1).codexMode, 'agent-full-access');
-  for (const [owner, chat, thread] of [['ou_other', 'chat', ''], ['ou_owner', 'other-chat', ''], ['ou_owner', 'chat', 'thread']]) {
-    await f.send(bridge, 'isolated task', owner, chat, thread);
+  await f.send(bridge, 'quoted reply', 'ou_owner', 'chat', 'thread');
+  assert.equal(f.calls.at(-1).codexMode, 'agent-full-access');
+  for (const [owner, chat] of [['ou_other', 'chat'], ['ou_owner', 'other-chat']]) {
+    await f.send(bridge, 'isolated task', owner, chat);
     assert.equal(f.calls.at(-1).codexMode, undefined);
   }
   await f.send(bridge, '/permissions agent');

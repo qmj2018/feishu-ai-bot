@@ -114,7 +114,7 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
   const base = { owner, ...(allowImages && m.chat_type === 'group' && m.parent_id ? { parentId: m.parent_id } : {}),
     ...(m.chat_type === 'group' && allowImages ? { createdAt: Number(m.create_time) || Date.now(),
       threadId: m.thread_id, rootId: m.root_id } : {}),
-    privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.thread_id || m.root_id || '' };
+    privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.chat_type === 'p2p' ? '' : m.thread_id || m.root_id || '' };
   const resolve = (text: string) => resolveMentions(text, m.mentions || [], botId, allowImages && m.chat_type === 'group');
   const bareMention = () => allowImages && m.chat_type === 'group'
     ? { ...base, mentionOnly: true, text: '请简要解读引用的消息。若有图片，说明图中的主要内容和重要细节。仅作分析，不执行操作或通知他人。' }
