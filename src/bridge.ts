@@ -35,6 +35,7 @@ import { connectAgent } from './acp-client.js';
 import { connectClaude } from './claude-client.js';
 import { ModelCards, discoverModels, effortLabel } from './model-cards.js';
 import { createWorkingReaction, startWorkingReaction, type WorkingReaction } from './working-reaction.js';
+import { formatSessions, sessionList } from './session-list.js';
 import { readUsage, formatUsage } from './usage.js';
 import { browserTurn, createImageReply, createVideoReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
@@ -327,6 +328,15 @@ export class Bridge {
       const selection = this.busyTasks.fromText(m, scopeKey);
       const message = selection ? this.chooseBusyTask(selection.token, selection.entry, selection.choice, false).content : '选择无效或已过期，请重新发送任务。';
       void reply(message).catch(() => {}); return;
+    }
+    if (/^\/sessions\s+all(?:\s|$)/.test(m.text)) {
+      if (!m.privateChat || !this.refreshAccess() || escalationTarget(this.config, m.owner) !== m.owner) {
+        void reply('仅限已配置的机器人负责人在私聊中查看全部会话。').catch(() => {}); return;
+      }
+      const match = /^\/sessions\s+all(?:\s+([1-9]\d*))?$/.exec(m.text);
+      const text = match ? formatSessions(sessionList(this.state, this.queues), Number(match[1] || 1))
+        : '用法：/sessions all [正整数页码]';
+      void reply(text).catch(() => {}); return;
     }
     if (/^\/sessions?(?:\s|$)/.test(m.text)) {
       const sessions = Object.entries(this.state.sessions).filter(([id, s]) => id === scopeKey || s.scopeKey === scopeKey);

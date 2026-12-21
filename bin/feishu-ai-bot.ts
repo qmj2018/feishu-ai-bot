@@ -11,6 +11,7 @@ import { prepareWorkspace } from "../src/workspaces.js";
 import { ensureLocalCodex, localCodexPath } from "../src/local-codex.js";
 import { deploy, prepareRuntime } from "../src/deploy.js";
 import { configureFeishuApplication, type FeishuMode } from '../src/feishu-setup.js';
+import { formatSessions, savedSessions } from '../src/session-list.js';
 import { accessConfig, updateAccess, accessSummary, recentGroupMessages } from '../src/access.js';
 import {
   CODEX_ACP_VERSION,
@@ -76,6 +77,7 @@ const HELP = `feishu-ai-bot - 飞书 AI 机器人部署工具（Codex / Claude C
   feishu-ai-bot verify [--slug <slug>] [--json]
   feishu-ai-bot mr prepare <Codebase-MR-URL> [--json]
   feishu-ai-bot skill install
+  feishu-ai-bot sessions list [--slug <slug>] [--json]
   feishu-ai-bot users list|add|remove [ou_open_id ...] [--slug <slug>] [--json]
   feishu-ai-bot history-groups list|add|remove [oc_chat_id ...] [--slug <slug>] [--json]
   feishu-ai-bot groups list|add|remove [oc_chat_id ...] [--slug <slug>] [--json]
@@ -239,6 +241,15 @@ async function main() {
   if (profile?.cwd && !['--cwd', '--project', '--repo', '--workspace'].some(flag => args.includes(flag)))
     args.push('--cwd', profile.cwd);
   const { slug, projectPath } = common(args);
+  if (command === 'sessions') {
+    if (args.some((arg, i) => !(i === 0 && arg === 'list') && arg !== '--json' && arg !== '--slug' && args[i - 1] !== '--slug')
+      || args.filter(arg => arg === '--slug').length > 1)
+      throw new Error('用法：sessions list [--slug <slug>] [--json]');
+    const sessions = savedSessions(accessConfig(slug).paths.root);
+    if (args.includes('--json')) writeResult({ slug, total: sessions.length, sessions }, true);
+    else writeStdout(formatSessions(sessions));
+    return;
+  }
   if (command === 'peers') {
     if (args[0] !== 'authorize' || args.some((value, index) => index > 0 && value !== '--json' && value !== '--slug' && args[index - 1] !== '--slug'))
       throw new Error('用法: peers authorize [--slug <slug>]');
