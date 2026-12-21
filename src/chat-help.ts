@@ -29,7 +29,9 @@ export const CHAT_HELP_DETAILS = `飞书机器人指令
 /cancel：请求取消当前会话正在执行的任务；不取消排队任务或其他并行会话。
 /new：等本会话前面的任务结束后开始新会话，重置上下文及本会话的模型、权限选择。
 /project 查看当前项目，/project <项目名> 切到工作目录下的同名子目录，/project . 返回根目录。仅目录模式支持。
-/sessions（或 /session）：查看你在当前对话、线程中的会话编号和执行状态。
+/project maas-fe 修改首页 · 切到已有项目并执行任务。
+/readonly 任务 · Codex 本轮只读。/write 任务 · 本轮沿用会话权限，不会提权。
+/sessions（或 /session）：查看你在当前对话、线程中的会话编号、名称和执行状态。\n/rename 新名称 · 修改当前会话名称，最多 32 个字符。
 /sessions all [页码]：负责人私聊查看当前机器人全部工作会话及状态，不能跨对话切换。
 /session <会话编号>：切换后续消息使用的会话，不中断其他任务。编号为 /sessions 显示的 8 位字符。
 
@@ -79,7 +81,7 @@ interface HelpEntry {
 interface HelpRequest {
   help?: HelpSettings;
   message: ChatMessage; key: string; scopeKey: string; page?: HelpPage; running: boolean; codexMode: CodexMode;
-  sessions: { key: string; running: boolean }[];
+  sessions: { key: string; name?: string; running: boolean }[];
 }
 
 const modeLabels: Record<CodexMode, string> = { 'read-only': '只读', agent: '工作空间读写', 'agent-full-access': '完全访问（Full Access）' };
@@ -122,10 +124,10 @@ export class HelpCards {
       const shown = sessions.slice(-100);
       description(shown.length ? '选择后，后续消息使用该会话；其他任务继续运行。' : '尚未建立会话，直接发送消息即可开始。');
       if (sessions.length > shown.length) description('显示最近 100 个会话；完整列表可发送 /sessions 查看。');
-      const options = shown.map(s => ({ text: { tag: 'plain_text', content: `${s.key === key ? '当前 · ' : ''}${s.key.slice(0, 8)} · ${s.running ? '执行中 / 排队中' : '空闲'}` },
+      const options = shown.map(s => ({ text: { tag: 'plain_text', content: `${s.key === key ? '当前 · ' : ''}${s.key.slice(0, 8)} · ${s.name || '未命名'} · ${s.running ? '执行中 / 排队中' : '空闲'}` },
         value: register(s.key, { command: `/session ${s.key.slice(0, 8)}` }) }));
       if (options.length) card.elements.push({ tag: 'action', actions: [{ tag: 'select_static', placeholder: { tag: 'plain_text', content: '选择会话' }, options, value: { action: 'help.select', token } }] });
-      fallback = shown.length ? shown.map(s => `/session ${s.key.slice(0, 8)} · ${s.running ? '执行中 / 排队中' : '空闲'}`).join('\n') : '尚未建立会话，直接发送消息即可开始。';
+      fallback = shown.length ? shown.map(s => `/session ${s.key.slice(0, 8)} · ${s.name || '未命名'} · ${s.running ? '执行中 / 排队中' : '空闲'}`).join('\n') : '尚未建立会话，直接发送消息即可开始。';
     } else { description(fallback); }
     if (page !== 'main') card.elements.push({ tag: 'action', actions: [button('返回帮助', 'back', { page: 'main' })] });
     description('仅发起人可用，10 分钟有效。重复操作或切换会话后，请重新发送 /help。');

@@ -99,6 +99,7 @@ export interface AgentSession {
 }
 export interface PromptImage { mimeType: string; data: string }
 export interface ChatMessage {
+  historyText?: string;
   privateChat?: boolean;
   notifyIds?: string[];
   mentionCandidates?: { id: string; name: string }[];
@@ -117,6 +118,7 @@ export interface ChatMessage {
   onText?: (text: string) => void;
 }
 export interface Session {
+  name?: string;
   cwd: string;
   scopeKey?: string;
   codexMode?: CodexMode;

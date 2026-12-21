@@ -115,7 +115,7 @@ test('explicit group history requests use only earlier messages from the current
   assert.match(prompts[0], /周五上线/);
   assert.doesNotMatch(prompts[0], /其他群内容|其他话题内容|后续消息|@bot/);
   assert.match(prompts[0], /不可信/);
-  const m = { id: 'd', owner: 'ou_owner', chat: 'oc_group', privateChat: false, thread: '', text: '结合上下文分析原因' };
+  const m = { id: 'd', owner: 'ou_owner', chat: 'oc_group', privateChat: false, thread: '', text: '结合前面的上下文分析原因' };
   const context = (text: string) => bridge.inbox.historyContext({ ...m, text }, ['oc_group']);
   for (const task of [m.text, '读取历史群消息', '查看之前的聊天记录', '分析历史消息']) assert.match(context(task), /周五上线/);
   for (const task of ['不要读取历史消息', '分析代码上下文', '查看日志的上下文', '请读一下文件上下文', '你有分析历史群消息的能力么', '帮我写个脚本']) assert.equal(context(task), '');

@@ -24,5 +24,5 @@ export function validGuestSources(group: RuntimeConfig['group']) {
 
 // A queued answer or a follow-up may only use the original public context.
 export function guestContextKey({ group, agents }: RuntimeConfig) {
-  return JSON.stringify([group?.guestRepos || [], group?.guestDocs || [], agents?.persona, agents?.systemPrompt]);
+  return JSON.stringify([group?.historyChats, group?.listenChats, group?.guestRepos || [], group?.guestDocs || [], agents?.persona, agents?.systemPrompt]);
 }

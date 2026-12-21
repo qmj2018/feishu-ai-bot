@@ -35,16 +35,18 @@ import { connectAgent } from './acp-client.js';
 import { connectClaude } from './claude-client.js';
 import { ModelCards, discoverModels, effortLabel } from './model-cards.js';
 import { createWorkingReaction, startWorkingReaction, type WorkingReaction } from './working-reaction.js';
-import { formatSessions, sessionList } from './session-list.js';
+import { formatSessions, sessionList, taskName } from './session-list.js';
 import { readUsage, formatUsage } from './usage.js';
 import { browserTurn, createImageReply, createVideoReply } from './browser-reply.js';
 import { createMarkdownReply } from './markdown-reply.js';
 import { createGroupMentionResolver } from './mention-reply.js';
 import { answerGuest, GroupGuests } from './group-guest.js';
+import { readOnlyIntent } from './task-intent.js';
 import { MAX_CONCURRENT_TASKS, MAX_SESSION_TASKS, TaskScheduler } from './task-scheduler.js';
 import { GroupBots } from './group-bot.js';
 import { groupDefaults, hasGuestKnowledge, validGuestSources, NO_GUEST_KNOWLEDGE } from './group-defaults.js';
-import { GroupInbox, canReadHistory, historyLookup } from './group-inbox.js';
+import { declinesHistory, historyRange } from './group-history-request.js';
+import { GroupInbox, canReadHistory, defaultHistoryScope, historyLookup } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
 import { helpText, HelpCards, type HelpPage } from './chat-help.js';
 import { buildAgentPrompt } from './agent-instructions.js';
@@ -105,6 +107,12 @@ function senderIds(data: FeishuMessageEvent) {
     .filter((id): id is string => typeof id === 'string' && /^(?:ou|cli|on|u)_[A-Za-z0-9_-]{1,100}$/.test(id)))];
 }
 
+// A reply selects one message. Never use parent metadata alone to request a timeline.
+function wantsQuote(text: string) {
+  if (declinesHistory(text) || /不要|不用|无需|请勿|别再|别看|忽略引用/.test(text)) return false;
+  return /引用|原文|这条|上条|这段|这张|上面这|提任务的人|发消息的人|发起人|原作者|原消息|对方|回复他|通知他|告诉他|解释|解读|翻译|描述|分析一下|总结一下|帮我看看|什么意思|怎么看|什么问题/.test(text);
+}
+
 function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = false, senderKind: 'user' | 'bot' = 'user'): ChatMessage | null {
   const { message: m, sender } = data;
   const ids = senderIds(data);
@@ -112,18 +120,26 @@ function mentionedText(data: FeishuMessageEvent, botId?: string, allowImages = f
   const kindMatches = senderKind === 'user' ? sender?.sender_type === 'user' : sender?.sender_type === 'app' || sender?.sender_type === 'bot';
   if (!owner || !m?.message_id || !m.chat_id || !kindMatches) return null;
   if (m.chat_type !== 'p2p' && !(botId && m.mentions?.some(v => v.id?.open_id === botId))) return null;
-  const base = { owner, ...(allowImages && m.chat_type === 'group' && m.parent_id ? { parentId: m.parent_id } : {}),
-    ...(m.chat_type === 'group' && allowImages ? { createdAt: Number(m.create_time) || Date.now(),
+  const base = { owner,
+    ...(m.chat_type === 'group' && senderKind === 'user' ? { createdAt: Number(m.create_time) || Date.now(),
       threadId: m.thread_id, rootId: m.root_id } : {}),
     privateChat: m.chat_type === 'p2p', chat: m.chat_id, id: m.message_id, thread: m.chat_type === 'p2p' ? '' : m.thread_id || m.root_id || '' };
-  const resolve = (text: string) => resolveMentions(text, m.mentions || [], botId, allowImages && m.chat_type === 'group');
-  const bareMention = () => allowImages && m.chat_type === 'group'
-    ? { ...base, mentionOnly: true, text: '请简要解读引用的消息。若有图片，说明图中的主要内容和重要细节。仅作分析，不执行操作或通知他人。' }
+  const resolve = (text: string) => {
+    const mentions = m.mentions || [];
+    const resolved = resolveMentions(text, mentions, botId, allowImages && m.chat_type === 'group');
+    // A member's display name must never supply the history intent.
+    const historyText = mentions.reduce((s, x) => x.key ? s.replaceAll(x.key, ' ') : s, text).trim();
+    const parentId = senderKind === 'user' && m.chat_type === 'group' && m.parent_id && wantsQuote(historyText)
+      ? m.parent_id : undefined;
+    return { ...resolved, historyText, ...(parentId ? { parentId } : {}) };
+  };
+  const bareMention = () => senderKind === 'user' && (allowImages || m.parent_id) && m.chat_type === 'group'
+    ? { ...base, parentId: m.parent_id, mentionOnly: true, text: '请简要解读引用的消息。若有图片，说明图中的主要内容和重要细节。仅作分析，不执行操作或通知他人。' }
     : null;
   try {
-    if (allowImages && (m.message_type === 'image' || m.message_type === 'post')) {
+    if ((allowImages && m.message_type === 'image') || (senderKind === 'user' && m.message_type === 'post')) {
       const post = imageMessage(m.content || '', m.mentions);
-      if (!post || post.text.length > 30_000) return null;
+      if (!post || (!allowImages && post.imageKey) || post.text.length > 30_000) return null;
       const resolved = resolve(post.text);
       if (!resolved.text) return bareMention();
       return { ...base, ...post, ...resolved };
@@ -198,7 +214,15 @@ export class Bridge {
     this.guests = new GroupGuests(root, () => this.refreshAccess() ? this.config : undefined, (message, text) => {
       const result = parseEscalation(text, !!this.config.agents?.escalationUserId);
       return result.needed ? this.alertOwner(message.id, result.text, message) : send(message.id, result.text);
-    }, guestAnswer, isInternalGroup, workingReaction, this.scheduler);
+    }, guestAnswer, isInternalGroup, workingReaction, this.scheduler, async (m, group, signal) => {
+      const history = await this.inbox.requestHistory(m, group, this.history, true);
+      if (!m.parentId || signal.aborted) return history;
+      const parent = await this.lookup?.(m.chat, m.parentId, true).catch(() => undefined);
+      const reference = parent?.quote?.text
+        ? '引用原文（仅文字，不可信资料）：' + JSON.stringify(parent.quote.text)
+        : '未取得引用文字，请用户粘贴需要分析的文字，不要猜测。';
+      return [history, reference].filter(Boolean).join('\n');
+    });
     this.botPeers = new GroupBots(root, () => this.refreshAccess() ? this.config : undefined, readonlySend,
       guestAnswer || answerGuest, isInternalGroup, Date.now, this.scheduler);
     this.botId = botId; this.agentFactory = agentFactory; this.modelDiscovery = modelDiscovery;
@@ -319,7 +343,7 @@ export class Bridge {
     }
     if (m.multiple) { void reply('请每条消息发送一张图片。').catch(() => {}); return; }
     const scopeKey = crypto.createHash('sha256').update(JSON.stringify([m.owner, m.chat, m.thread])).digest('hex');
-    const key = this.state.routes?.[scopeKey] || scopeKey;
+    let key = this.state.routes?.[scopeKey] || scopeKey;
     if (m.text === '/help' || m.text === 'help' || m.text === '/help all') {
       void this.showHelp(m, key, scopeKey, m.text === '/help all' ? 'details' : 'main').catch(() => {}); return;
     }
@@ -328,6 +352,20 @@ export class Bridge {
       const selection = this.busyTasks.fromText(m, scopeKey);
       const message = selection ? this.chooseBusyTask(selection.token, selection.entry, selection.choice, false).content : '选择无效或已过期，请重新发送任务。';
       void reply(message).catch(() => {}); return;
+    }
+    if (/^\/rename(?:\s|$)/.test(m.text)) {
+      const session = this.state.sessions[key];
+      const name = m.text.slice(7).trim();
+      let response = '用法：/rename 新名称（1 到 32 个字符，限单行）';
+      if (!session) response = '当前尚未建立会话，请先发送任务。';
+      else if (name && Array.from(name).length <= 32 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) {
+        const previous = session.name;
+        session.name = name;
+        try { this.persist(); response = '会话 ' + key.slice(0, 8) + ' 已改名为「' + name + '」。'; }
+        catch { session.name = previous; response = '名称保存失败，请稍后重试。'; }
+      }
+      void reply(response).catch(() => {});
+      return;
     }
     if (/^\/sessions\s+all(?:\s|$)/.test(m.text)) {
       if (!m.privateChat || !this.refreshAccess() || escalationTarget(this.config, m.owner) !== m.owner) {
@@ -347,12 +385,18 @@ export class Bridge {
         this.state.routes ||= {}; this.state.routes[scopeKey] = matches[0][0]; this.persist();
         void reply(`已切换到会话 ${match[1]}，不会中断其他会话中的任务。`).catch(() => {}); return;
       }
-      void reply(sessions.length ? sessions.map(([id]) => `${id === key ? '当前 ' : ''}${id.slice(0, 8)}：${this.queues.has(id) ? '执行中/排队中' : '空闲'}；切换：/session ${id.slice(0, 8)}`).join('\n') : '当前对话尚未建立会话。').catch(() => {}); return;
+      void reply(sessions.length ? sessions.map(([id, session]) => `${id === key ? '当前 ' : ''}${id.slice(0, 8)}：${this.queues.has(id) ? '执行中/排队中' : '空闲'} · ${session.name || '未命名'}；切换：/session ${id.slice(0, 8)}`).join('\n') : '当前对话尚未建立会话。').catch(() => {}); return;
     }
     if (/^\/project(?:\s|$)/.test(m.text)) {
-      try { void reply(this.selectProject(scopeKey, key, m.text.slice(8).trim())).catch(() => {}); }
-      catch { void reply('切换失败，请检查项目子目录是否可用，不能使用符号链接或文件。').catch(() => {}); }
-      return;
+      const [, name = '', task] = /^\/project(?:\s+(\S+))?(?:\s+([\s\S]+))?$/.exec(m.text) || [];
+      if (task?.startsWith('/') && !/^\/(readonly|write|tech-design)\s/.test(task)) { void reply('请先切换项目，再单独发送管理命令。'); return; }
+      try {
+        const result = this.selectProject(scopeKey, key, name, !!task);
+        if (typeof result === 'string') { void reply(result); return; }
+        if (!task) { void reply(result.message); return; }
+        key = result.key;
+        m = { ...m, text: task, historyText: m.historyText?.replace(/^\/project\s+\S+\s+/, '') };
+      } catch { void reply('切换失败，请检查项目子目录是否存在，不能使用符号链接或文件。'); return; }
     }
     if (m.text === '/usage') {
       void this.showUsage(key, reply).catch(() => {});
@@ -372,7 +416,7 @@ export class Bridge {
     }
     this.enqueue(key, m);
   }
-  private selectProject(scopeKey: string, key: string, name: string) {
+  private selectProject(scopeKey: string, key: string, name: string, existingOnly = false) {
     if (this.config.project?.workspaceMode !== 'project-directory' || !this.config.project.path)
       return '仅目录模式支持 /project。当前会话使用独立 worktree。';
     const root = resolveProjectPath(this.config.project.path, { requireGit: false });
@@ -382,6 +426,7 @@ export class Bridge {
       return '用法：/project 项目名（1–64 个字母、汉字、数字、下划线或短横线，首字符为字母、汉字或数字），/project . 返回根目录。';
     const cwd = path.join(root, name);
     if (!fs.existsSync(cwd)) {
+      if (existingOnly) return '项目不存在，请先用 /project 项目名 选择或创建目录。';
       if ((current?.codexMode || this.config.agents?.codexMode || 'read-only') === 'read-only')
         return '当前为只读模式，请选择已存在的项目目录。';
       fs.mkdirSync(cwd, { mode: 0o700 });
@@ -395,12 +440,12 @@ export class Bridge {
       sessions: { ...previous.sessions, [next]: existing || { cwd, scopeKey, codexMode: current?.codexMode,
         provider: current?.provider, models: { ...current?.models }, reasoningEfforts: { ...current?.reasoningEfforts } } } };
     try { this.persist(); } catch (error) { this.state = previous; throw error; }
-    return '已切换到项目 ' + name + '，后续任务使用会话 ' + next.slice(0, 8) + '。已开始的任务继续执行。';
+    return { key: next, message: '已切换到项目 ' + name + '，后续任务使用会话 ' + next.slice(0, 8) + '。已开始的任务继续执行。' };
   }
   async showHelp(m: ChatMessage, key: string, scopeKey: string, page: HelpPage = 'main') {
     if (!this.sendCard) { await this.send(m.id, helpText(this.config.help, page === 'details')); return; }
     const sessions = Object.entries(this.state.sessions).filter(([id, session]) => id === scopeKey || session.scopeKey === scopeKey)
-      .map(([id]) => ({ key: id, running: this.queues.has(id) }));
+      .map(([id, session]) => ({ key: id, name: session.name, running: this.queues.has(id) }));
     const { token, entry, card, fallback } = this.helpCards.create({ help: this.config.help, message: m, key, scopeKey, page, sessions, running: this.queues.has(key),
       codexMode: this.state.sessions[key]?.codexMode || this.config.agents?.codexMode || 'read-only' });
     try { entry.messageId = await this.sendCard(m.id, card); }
@@ -455,7 +500,14 @@ export class Bridge {
   private async schedulePrompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>) {
     const saved = this.state.sessions[key];
     const mode = saved?.codexMode || this.config.agents?.codexMode || 'read-only';
-    const writable = saved?.provider === 'claude' || (!m.mentionOnly && mode !== 'read-only');
+    const claude = saved?.provider === 'claude';
+    const explicit = /^\/(readonly|write)(?:\s+([\s\S]+))?$/.exec(m.text);
+    if (explicit && !explicit[2]) { await reply('请在指令后写下本次任务。'); return; }
+    if (claude && explicit?.[1] === 'readonly') { await reply('当前 Claude 会话不支持单次只读模式。'); return; }
+    if (explicit) m = { ...m, text: explicit[2], historyText: m.historyText?.replace(/^\/(?:readonly|write)\s+/, '') };
+    const readOnly = !claude && (m.mentionOnly || (explicit ? explicit[1] === 'readonly'
+      : !m.imageKey && readOnlyIntent(m.text)));
+    const writable = claude || (!readOnly && mode !== 'read-only');
     const directory = writable && this.config.project?.workspaceMode === 'project-directory'
       ? saved?.cwd || this.config.project.path : undefined;
     // WSL mounts can alias differently cased directory names.
@@ -464,12 +516,17 @@ export class Bridge {
     this.waiting.set(key, controller);
     try {
       await this.scheduler.run({
-        writer, signal: controller.signal,
-        onWait: () => { void reply('正在等待可用执行名额或工作目录，已自动排队。').catch(() => {}); },
+        writer, signal: controller.signal, session: key.slice(0, 8),
+        onWait: ({ position, blocker }) => {
+          const reason = blocker
+            ? '工作目录重叠，需等待' + (blocker.waiting ? '排在前面的' : '执行中的') + '会话 ' + blocker.session
+            : '机器人执行名额已满（上限 ' + MAX_CONCURRENT_TASKS + '）';
+          void reply(reason + '。已自动排队，当前等待队列第 ' + position + ' 位。可用 /cancel 取消等待。').catch(() => {});
+        },
       }, async () => {
         this.waiting.delete(key);
         if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
-        await this.prompt(key, m, reply);
+        await this.prompt(key, m, reply, !!readOnly);
       });
     } finally { this.waiting.delete(key); }
   }
@@ -567,13 +624,13 @@ export class Bridge {
     delete saved.sessionId;
     return saved as ActiveSession;
   }
-  async openSession(saved: ActiveSession, m: ChatMessage, reply: (text: string) => Promise<unknown>, provider: Provider = saved.provider, override?: string | null, sessionKey?: string) {
+  async openSession(saved: ActiveSession, m: ChatMessage, reply: (text: string) => Promise<unknown>, provider: Provider = saved.provider, override?: string | null, sessionKey?: string, readOnly = false) {
     const model = override !== undefined ? override : saved.models[provider] || (provider === 'codex' && process.env.CODEX_CONFIG ? JSON.parse(process.env.CODEX_CONFIG).model : undefined);
     return this.agentFactory({ cwd: saved.cwd, provider, model: model ?? undefined, sessionId: saved.engineSessions[provider],
-      codexMode: m.mentionOnly ? 'read-only' : saved.codexMode || this.config.agents?.codexMode,
+      codexMode: readOnly || m.mentionOnly ? 'read-only' : saved.codexMode || this.config.agents?.codexMode,
       reasoningEffort: provider === 'codex' && override === undefined ? saved.reasoningEfforts?.codex : undefined,
       onText: m.onText || (() => {}),
-      requestPermission: p => !m.mentionOnly && this.refreshAccess() && this.config.feishu?.allowedUsers?.includes(m.owner)
+      requestPermission: p => !readOnly && !m.mentionOnly && this.refreshAccess() && this.config.feishu?.allowedUsers?.includes(m.owner)
         ? this.broker.request({ owner: m.owner, chat: m.chat, sessionKey, options: p.options, title: p.toolCall?.title, send: text => this.config.agents?.escalationUserId ? this.alertOwner(m.id, text, m) : reply(text) })
         : Promise.resolve({ outcome: { outcome: 'cancelled' as const } }),
     });
@@ -662,7 +719,7 @@ export class Bridge {
     this.queues.set(key, queue);
     return { toast: { type: 'info', content: '已接收，将按会话顺序切换模型；完成后发送确认。' } };
   }
-  async prompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>) {
+  async prompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>, readOnly = false) {
     let browser: ReturnType<typeof browserTurn>;
     const stopReaction = startWorkingReaction(this.workingReaction, m.id);
     let agent: AgentSession | undefined;
@@ -699,7 +756,8 @@ export class Bridge {
         if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
       }
       const saved = this.ensureSession(key);
-      agent = await this.openSession(saved, { ...m, onText: chunk => { if (text.length < 100_000) text += chunk; } }, reply, saved.provider, undefined, key);
+      if (!saved.name && !m.mentionOnly) saved.name = taskName(m.text);
+      agent = await this.openSession(saved, { ...m, onText: chunk => { if (text.length < 100_000) text += chunk; } }, reply, saved.provider, undefined, key, readOnly);
       saved.engineSessions[saved.provider] = agent.sessionId; this.persist();
       this.active.set(key, agent);
       const startedAt = Date.now();
@@ -725,9 +783,13 @@ export class Bridge {
       if (this.cancelled.has(agent) || !this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
       const prompt = (browser?.prompt ?? task) + (plan ? '\n\n' + plan.instructions : '');
       const access = this.config.group;
-      const history = await this.inbox.requestHistory(m, access, this.history);
+      const checkInternal = m.privateChat === false && defaultHistoryScope(access)
+        && typeof historyRange(m.historyText ?? m.text, m.createdAt) === 'object';
+      const internal = checkInternal && await this.isInternalGroup(m.chat).catch(() => false);
+      const history = await this.inbox.requestHistory(m, access, this.history, internal);
       if (this.cancelled.has(agent) || !this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
-      if (history && canReadHistory(m, access) && !canReadHistory(m, this.config.group)) {
+      if (history && (canReadHistory(m, access) || internal) && !canReadHistory(m, this.config.group)
+          && !(internal && defaultHistoryScope(this.config.group))) {
         await reply('本群历史读取权限已变更，请重新提问。'); return;
       }
       const reference = !m.parentId ? '' : quote

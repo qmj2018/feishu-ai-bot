@@ -61,6 +61,11 @@ export function historyLookup(api: Pick<Client['im']['v1']['message'], 'list'>) 
   };
 }
 
+// Explicit lists restrict the default internal-group policy when present.
+export function defaultHistoryScope(group?: RuntimeConfig['group']) {
+  return group?.historyChats === undefined && !group?.listenChats?.length;
+}
+
 export function canReadHistory(m: ChatMessage, group?: RuntimeConfig['group']) {
   return m.privateChat === false && !!(group?.listenChats?.includes(m.chat) || group?.historyChats?.includes(m.chat));
 }
@@ -85,11 +90,12 @@ export class GroupInbox {
     if (persist && this.entries.length !== originalCount && fs.existsSync(this.file)) saveJson(this.file, this.entries);
   }
   cleanup() { this.prune(); }
-  async requestHistory(m: ChatMessage, group?: RuntimeConfig['group'], lookup?: ReturnType<typeof historyLookup>) {
+  async requestHistory(m: ChatMessage, group?: RuntimeConfig['group'], lookup?: ReturnType<typeof historyLookup>, verifiedInternal = false) {
     if (m.privateChat !== false) return '';
-    const range = historyRange(m.text, m.createdAt);
-    if (!range || typeof range === 'string') return range || '';
-    if (!canReadHistory(m, group)) return '本群未开启历史读取。请告知用户，勿猜测或另行检索。';
+    const range = historyRange(m.historyText ?? m.text, m.createdAt);
+    if (!range) return '';
+    if (typeof range === 'string') return range;
+    if (!canReadHistory(m, group) && !(verifiedInternal && defaultHistoryScope(group))) return '本群未开启历史读取。请告知用户，勿猜测或另行检索。';
     if (!lookup) return this.historyContext(m, group?.listenChats, range);
     // The live result is authoritative: never reinsert withdrawn messages from the local cache.
     let timer: NodeJS.Timeout | undefined;
@@ -112,18 +118,20 @@ export class GroupInbox {
     return this.formatHistory(m, end < 0 ? [] : recent.slice(0, end), '本地缓存', range);
   }
   private formatHistory(m: ChatMessage, recent: GroupMessage[], source: string, range: HistoryRange) {
+    const localTime = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 19).replace('T', ' ');
     const lines: string[] = [];
     let remaining = 24000;
     for (let i = recent.length - 1; i >= 0 && lines.length < range.limit; i--) {
       const item = recent[i];
       if (!inScope(m, item) || item.timestamp < range.since || item.timestamp > range.before) continue;
-      const line = JSON.stringify({ time: new Date(item.timestamp).toISOString(), sender: item.sender,
+      const line = JSON.stringify({ time: localTime(item.timestamp),
         text: item.text, truncated: item.truncated });
       if (line.length + 1 > remaining) break;
       lines.unshift(line);
       remaining -= line.length + 1;
     }
-    const scope = '提问前 ' + range.hours + ' 小时内，最多 ' + range.limit + ' 条。';
+    const scope = '查询范围（北京时间）' + localTime(range.since) + ' 至 ' + localTime(range.before)
+      + '，最多 ' + range.limit + ' 条。';
     if (!lines.length) return scope + '当前范围没有可用的历史消息。请告知用户，勿猜测或另行检索。';
     return [
       scope + `以下是${m.thread ? '当前话题' : '本群'}${source}的 ${lines.length} 条历史消息，可能不完整。请依据记录回答并说明范围。`,

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { BusyTasks } from '../src/busy-tasks.js';
+import { TaskScheduler, MAX_CONCURRENT_TASKS } from "../src/task-scheduler.js";
 import { Bridge, ApprovalBroker } from '../src/bridge.js';
 
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -248,4 +249,95 @@ test('a waiting root writer takes priority and cancelling it releases independen
   await f.finish('chapter');
   await f.finish('poster');
   assert.equal(f.bridge.queues.size, 0);
+});
+
+test('Codex read turns overlap a writer, cannot escalate and leave normal write permissions intact', async t => {
+  const f = fixture(t);
+  Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
+  f.restart();
+  await f.send('修改代码');
+  for (const task of ['帮我 review maas-fe 的 MR', '调研接口现状', '设计系统架构', '这是为什么？']) {
+    await f.send(task, 'other');
+    const call = f.calls.at(-1);
+    assert.equal(call.codexMode, 'read-only', task);
+    assert.deepEqual(await call.requestPermission({ options: [{ kind: 'allow_once', optionId: 'go' }] }),
+      { outcome: { outcome: 'cancelled' } });
+    await f.finish(task);
+  }
+  await f.send('审查并修复问题', 'other');
+  assert.equal(f.calls.length, 5);
+  assert.match(f.replies.at(-1).text, /工作目录重叠.*会话 [a-f0-9]{8}.*第 1 位/);
+  assert.doesNotMatch(f.replies.at(-1).text, /修改代码|project|runtime/);
+  await f.finish('修改代码');
+  assert.equal(f.calls[5].codexMode, 'agent-full-access');
+  assert.equal(f.calls[5].sessionId, f.calls[1].assignedId);
+  await f.finish('审查并修复问题');
+});
+
+test('one-turn overrides never raise session permissions', async t => {
+  const f = fixture(t);
+  await f.send('/permissions read-only');
+  await f.send('/write 修改代码');
+  assert.equal(f.calls[0].codexMode, 'read-only');
+  await f.finish('修改代码');
+  await f.send('/permissions full-access');
+  await f.send('/readonly 继续');
+  assert.equal(f.calls[1].codexMode, 'read-only');
+  await f.finish('继续');
+  await f.send('/write 设计系统架构');
+  assert.equal(f.calls[2].codexMode, 'agent-full-access');
+  await f.finish('设计系统架构');
+});
+
+test('project plus task uses the selected real directory, blocks conflicts and rejects invalid paths', async t => {
+  const f = fixture(t);
+  Object.assign(f.options.config, { agents: { codexMode: 'agent-full-access' } });
+  f.restart();
+  const root = fs.realpathSync(f.options.config.project.path);
+  for (const name of ['maas-fe', 'arkbff']) fs.mkdirSync(path.join(root, name));
+  fs.symlinkSync(f.options.root, path.join(root, 'link'));
+  for (const name of ['link', 'missing', '../escape']) await f.send('/project ' + name + ' 修改代码');
+  assert.equal(f.calls.length, 0);
+  assert.ok(!fs.existsSync(path.join(root, 'missing')));
+  await f.send('/project maas-fe 修改前端');
+  await f.send('/project arkbff 修改后端');
+  assert.deepEqual(f.calls.map(c => c.cwd), [path.join(root, 'maas-fe'), path.join(root, 'arkbff')]);
+  await f.send('/project arkbff 更新接口', 'other');
+  assert.equal(f.calls.length, 2);
+  await f.finish('修改后端');
+  assert.equal(f.calls[2].cwd, path.join(root, 'arkbff'));
+  await f.finish('更新接口');
+  await f.finish('修改前端');
+});
+
+test('slot exhaustion reports queue positions without a directory blocker', async () => {
+  const pool = new TaskScheduler();
+  const gate = deferred();
+  const waits: unknown[] = [];
+  const slots = Array.from({ length: MAX_CONCURRENT_TASKS }, () => pool.run({}, () => gate.promise));
+  const queue = [1, 2].map(() => pool.run({ onWait: w => waits.push([w.position, w.blocker]) }, async () => {}));
+  assert.deepEqual(waits, [[1, undefined], [2, undefined]]);
+  gate.resolve();
+  await Promise.all([...slots, ...queue]);
+});
+
+test('session names survive restarts and renames while busy, and reset on /new', async t => {
+  const f = fixture(t);
+  await f.send('帮我分析接口性能');
+  await f.send('/sessions');
+  assert.match(f.replies.at(-1).text, /当前 [a-f0-9]{8}.*分析接口性能/);
+  await f.send('/rename 首页性能');
+  await f.finish('帮我分析接口性能');
+  f.restart();
+  await f.send('/rename ' + '长'.repeat(33));
+  assert.match(f.replies.at(-1).text, /用法/);
+  await f.send('继续');
+  await f.finish('继续');
+  await f.send('/sessions');
+  assert.match(f.replies.at(-1).text, /首页性能/);
+  await f.send('/new');
+  await f.send('查看 API key 配置');
+  await f.send('/sessions');
+  assert.match(f.replies.at(-1).text, /未命名/);
+  await f.finish('查看 API key 配置');
 });

@@ -183,7 +183,7 @@ test('irrelevant tasks, refusal, capability questions and invalid ranges cannot 
   f.config.group.historyChats.push('oc_group');
   for (const text of ['分析最近一小时的错误日志', '总结最近10条提交记录', '最近8小时的部署失败了',
     '无需回查，请总结最近10条群消息', '支持查看最近30条群消息吗？', '如何查看最近一天的群消息？',
-    '你能读取最近10条消息吗？', '最近一天，帮我看看错误日志', '总结最近30分钟的群消息', '总结最近0条群消息', '查看最近8天的群消息', '总结最近101条消息']) {
+    '你能读取最近10条消息吗？', '最近一天，帮我看看错误日志', '总结最近0分钟的群消息', '总结最近0条群消息', '查看最近8天的群消息', '总结最近101条消息']) {
     await f.send('skip-' + f.prompts.length, text);
     assert.equal(calls, 0, text);
   }
@@ -208,4 +208,81 @@ test('monitored fallback uses the same combined duration and count as the API', 
   await f.send('time-only', '查看最近8小时的群消息', { create_time: String(before + 1) });
   assert.match(f.prompts[1].text, /older/);
   assert.doesNotMatch(f.prompts[1].text, /expired/);
+});
+
+test('verified internal groups read only explicit mentions, default to 10 and never start logging', async t => {
+  const calls = [];
+  const f = fixture(t, { isInternalGroup: async () => true,
+    history: async (m, range) => { calls.push({ chat: m.chat, ...range }); return []; } });
+  delete f.config.group.historyChats;
+  await f.send('no-parent-read', '你好', {parent_id:'unrelated'});
+  assert.deepEqual(f.reads, []);
+  await f.send('silent', '总结前面的消息', { mentions: [] });
+  await f.send('wrong', '读一下历史消息', { mentions: [{key:'@_user_1', id:{open_id:'ou_else'}}] });
+  await f.send('dm', '读取群历史', { chat_type: 'p2p' });
+  for (const text of ['你好', '结合上下文分析原因', '帮我看看这个方案', '分析前面10条错误日志',
+    '最近一小时', '不允许自动读取前面消息', '翻译“总结之前的群消息”', '你可以读取群历史吗？',
+    '帮我开发群历史查询功能', '最近10条提交记录', '先不要读取历史消息', '查看最近200条消息']) {
+    await f.send(text, text);
+  }
+  await f.send('name', '@person', { mentions: [{key:'@_user_1', id:{open_id:'ou_bot'}},
+    {key:'@person', id:{open_id:'ou_other'}, name:'总结前面的消息'}] });
+  assert.equal(calls.length, 0);
+  const before = Date.now() - 1000;
+  for (const text of ['帮我读一下历史消息', '总结前面的消息', '群里刚才讨论了什么？', '回查群历史', '看一下前面聊了什么', '帮忙回顾下最近群里说了什么']) {
+    await f.send(text, text, { create_time: String(before) });
+  }
+  assert.deepEqual(calls.map(c => c.limit), [10, 10, 10, 10, 10, 10]);
+  await f.send('range', '总结过去30分钟的群消息，最多二十条', { create_time: String(before) });
+  assert.equal(calls.at(-1).since, before - 1800000);
+  assert.equal(calls.at(-1).limit, 20);
+  await f.send('clock', '帮我总结昨天09:30到11:00的群消息，最多5条', {create_time:String(before)});
+  const midnight = Math.floor((before + 28800000) / 86400000) * 86400000 - 28800000;
+  assert.equal(calls.at(-1).since, midnight - 86400000 + 570 * 60000);
+  assert.equal(calls.at(-1).before, midnight - 86400000 + 660 * 60000);
+  assert.equal(calls.at(-1).limit, 5);
+  assert.ok(calls.every(c => c.chat === 'oc_group'));
+  assert.equal(fs.existsSync(f.bridge.inbox.file), false);
+});
+
+test('guest fetches only requested group history or direct quote after access checks', async t => {
+  const calls = [], answers = [];
+  let internal = true;
+  const f = fixture(t, { isInternalGroup: async () => internal,
+    history: historyLookup({ list: async ({params}) => {
+      calls.push(params);
+      return { data: { items: [row('same', {text:'本群记录'}),row('other', {text:'外群记录'}, {chat_id:'oc_other'})] } };
+    }}),
+    guestAnswer: async (_q, repos, _signal, _agents, history, _docs, reference) => {
+      answers.push({repos, history, reference}); return 'ok';
+    } });
+  const ask = async (id, text, extra = {}) => {
+    await f.send(id, text, extra, 'ou_guest');
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  delete f.config.group.historyChats;
+  await ask('silent','总结前面的消息',{mentions:[]});
+  await ask('ordinary','你好',{parent_id:'not-a-request'});
+  assert.equal(calls.length, 0);
+  await ask('read','看下前面三条消息');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].page_size, 3);
+  assert.equal(calls[0].container_id, 'oc_group');
+  assert.match(answers.at(-1).reference, /本群记录/);
+  assert.doesNotMatch(answers.at(-1).reference, /外群记录|ou_author/);
+  assert.deepEqual(answers.at(-1).repos, []);
+  f.rows.set('quote',row('quote',{text:'引用正文'}));
+  await ask('quoted','解释这条引用',{parent_id:'quote'});
+  assert.match(answers.at(-1).reference, /引用正文/);
+  await ask('no','不要读前面的消息',{parent_id:'unused'});
+  assert.deepEqual(f.reads, ['quote']);
+  assert.equal(answers.at(-1).history.length, 1);
+  internal = false;
+  await ask('external','回顾历史消息',{parent_id:'external'});
+  internal = true;
+  await f.send('off','/group-access off');
+  await ask('blocked','回顾历史消息',{parent_id:'blocked'});
+  assert.deepEqual(f.reads, ['quote']);
+  assert.equal(calls.length, 1);
+  assert.equal(fs.existsSync(f.bridge.inbox.file), false);
 });

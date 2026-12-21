@@ -42,7 +42,7 @@ export function resolveMentions(input: string, mentions: Mention[], botId?: stri
 
 type Candidate = { id: string; name: string };
 type Quote = { text: string; imageKey?: string; multiple?: boolean };
-type Lookup = (chat: string, parent: string) => Promise<{ people: Candidate[]; quote?: Quote }>;
+type Lookup = (chat: string, parent: string, directOnly?: boolean) => Promise<{ people: Candidate[]; quote?: Quote }>;
 
 function quotedContent(type?: string, content?: string): Quote | undefined {
   if (!content || !['text', 'image', 'post'].includes(type || '')) return;
@@ -61,7 +61,7 @@ function quotedContent(type?: string, content?: string): Quote | undefined {
 
 // Read only the quoted message and, for this bot's results, the original task.
 export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, botId: string, appId: string): Lookup {
-  return async (chat, parent) => {
+  return async (chat, parent, directOnly = false) => {
     const people: Candidate[] = [];
     let quote: Quote | undefined;
     let id = parent;
@@ -81,7 +81,7 @@ export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, bot
       for (const member of item.mentions || []) {
         if (member.id_type === 'open_id') people.push({ id: member.id, name: '原消息提及的 ' + member.name });
       }
-      if (!own || !item.parent_id) break;
+      if (directOnly || !own || !item.parent_id) break;
       id = item.parent_id;
     }
     return { people, quote };

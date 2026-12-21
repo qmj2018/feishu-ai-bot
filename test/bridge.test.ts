@@ -152,13 +152,14 @@ test('directory workspace uses the configured folder and passes Codex Full Acces
     },
   });
   for (const id of ['m1', 'm2']) {
-    bridge.handle(event('hello', { message_id: id }));
+    bridge.handle(event(id === 'm1' ? '修改代码' : 'hello', { message_id: id }));
     await [...bridge.queues.values()][0].chain;
   }
   assert.equal(calls[0].cwd, fs.realpathSync(project));
   assert.equal(calls[0].codexMode, 'agent-full-access');
   assert.equal(calls[1].cwd, fs.realpathSync(project));
   assert.equal(calls[1].sessionId, 'directory-session');
+  assert.equal(calls[1].codexMode, 'read-only');
   assert.equal(fs.existsSync(path.join(project, '.git')), false);
 });
 test('bridge applies configured persona, prompt and AGENTS.md before the owner request', async t => {

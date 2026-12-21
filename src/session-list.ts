@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { BridgeState } from './types.js';
 
+export function taskName(input: string) {
+  const text = input.trim().split(/[\r\n]/)[0].replace(/^\/tech-design\s+/, '')
+    .replace(/^(?:麻烦你|请你|帮我|帮忙|请)\s*/, '').trim();
+  if (!text || /密码|密钥|令牌|凭证|secret|password|token|api[-_ ]?key|bearer|https?:\/\/|[a-z0-9_-]{24,}/i.test(input)) return;
+  const chars = Array.from(text);
+  return chars.length > 24 ? chars.slice(0, 23).join('') + '…' : text;
+}
+
 const PAGE_SIZE = 20;
 
 // Only project safe metadata. Engine IDs, paths and stored message IDs stay local.

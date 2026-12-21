@@ -16,7 +16,7 @@ function temporary(t) {
 const scope = 'a'.repeat(64), other = 'b'.repeat(64), parallel = 'c'.repeat(64);
 const state = {
   sessions: {
-    [scope]: { cwd: '/private-dir', sessionId: 'private-old' },
+    [scope]: { cwd: '/private-dir', name: 'private-name', sessionId: 'private-old' },
     [other]: { cwd: '/private-dir', provider: 'claude', engineSessions: { claude: 'private-id' } },
     [parallel]: { cwd: '/private-dir', scopeKey: scope },
   },

@@ -4,12 +4,18 @@ export const MAX_CONCURRENT_TASKS = 10;
 export const MAX_GUESTS_PER_CHAT = 5;
 export const MAX_SESSION_TASKS = 3;
 
+interface WaitInfo {
+  position: number;
+  blocker?: { session: string; waiting: boolean };
+}
+
 interface Scope {
+  session?: string;
   guestChat?: string;
   guestSession?: string;
   writer?: string;
   signal?: AbortSignal;
-  onWait?: () => void;
+  onWait?: (info: WaitInfo) => void;
 }
 interface Pending {
   scope: Scope;
@@ -73,7 +79,15 @@ export class TaskScheduler {
       scope.signal?.addEventListener('abort', job.cancel, { once: true });
       this.waiting.push(job);
       this.drain();
-      if (this.waiting.includes(job)) scope.onWait?.();
+      const index = this.waiting.indexOf(job);
+      if (index >= 0 && scope.onWait) {
+        const conflict = (other: Pending) => scope.writer && other.scope.writer && overlaps(scope.writer, other.scope.writer);
+        const active = [...this.running].find(conflict);
+        const blocker = active || this.waiting.slice(0, index).find(conflict);
+        scope.onWait({ position: index + 1, blocker: blocker && {
+          session: blocker.scope.session || '', waiting: !active,
+        } });
+      }
     });
   }
 
