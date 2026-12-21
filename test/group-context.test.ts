@@ -129,3 +129,83 @@ test('remote failure falls back only to monitored messages, and revoked access b
   assert.equal(f.prompts.length, 1);
   assert.match(f.replies.at(-1)[1], /变更/);
 });
+
+test('history windows use the question timestamp and filter exact millisecond boundaries', async t => {
+  const before = Date.now() - 15000, calls = [];
+  let since = 0;
+  const f = fixture(t, { history: historyLookup({ list: async ({ params }) => {
+    calls.push(params);
+    const item = (text, at) => row(text, { text }, { create_time: String(at) });
+    return { data: { items: [item('at-question', before), item('newest', before - 1),
+      item('at-start', since), item('too-early', since - 1)] } };
+  } }) });
+  f.config.group.historyChats.push('oc_group');
+  for (const [text, hours] of [
+    ['最近一天群里都聊了什么？', 24], ['帮我总结最近一小时的消息', 1],
+    ['回顾最近 8 小时的群聊记录', 8], ['过去八个小时大家讨论了哪些问题？', 8],
+  ] as const) {
+    since = before - hours * 3600_000;
+    await f.send('time-' + hours + calls.length, text, { create_time: String(before) });
+    assert.equal(calls.at(-1)?.start_time, String(Math.floor(since / 1000)), text);
+    assert.equal(calls.at(-1)?.end_time, String(Math.ceil(before / 1000)));
+    assert.match(f.prompts.at(-1).text, /at-start[\s\S]*newest/);
+    assert.doesNotMatch(f.prompts.at(-1).text, /too-early|at-question/);
+  }
+  assert.equal(calls.length, 4);
+});
+
+test('last N counts eligible messages after filtering and deduplication and stops when full', async t => {
+  const before = Date.now() - 1000, calls = [];
+  const f = fixture(t, { history: historyLookup({ list: async ({ params }) => {
+    calls.push(params);
+    const record = (n, extra = {}) => row('id-' + n, { text: 'item-' + n }, { create_time: String(before - n), ...extra });
+    const items = params.page_token ? [record(9), record(10), record(11)]
+      : Array.from({ length: params.page_size }, (_, i) => record(i + 1, { deleted: i === 9 && params.page_size === 10 }));
+    return { data: { items, has_more: true, page_token: 'more' } };
+  } }) });
+  f.config.group.historyChats.push('oc_group');
+  for (const [text, count] of [
+    ['总结最近10条群消息', 10], ['最近三十条消息', 30], ['看下最近30条聊天记录', 30],
+    ['帮我看下最近 10 条', 10], ['最近 30 条群消息里说了什么？', 30], ['最近10条消息有哪些？', 10],
+  ] as const) {
+    calls.length = 0;
+    await f.send('count-' + f.prompts.length, text, { create_time: String(before) });
+    assert.equal(calls.length, count === 10 ? 2 : 1, text);
+    assert.equal(calls[0].page_size, count);
+    const messages = [...f.prompts.at(-1).text.matchAll(/"text":"item-(\d+)"/g)].map(match => Number(match[1]));
+    assert.deepEqual(messages, Array.from({ length: count }, (_, i) => count - i));
+  }
+});
+
+test('irrelevant tasks, refusal, capability questions and invalid ranges cannot trigger history reads', async t => {
+  let calls = 0;
+  const f = fixture(t, { history: async () => { calls++; return []; } });
+  f.config.group.historyChats.push('oc_group');
+  for (const text of ['分析最近一小时的错误日志', '总结最近10条提交记录', '最近8小时的部署失败了',
+    '无需回查，请总结最近10条群消息', '支持查看最近30条群消息吗？', '如何查看最近一天的群消息？',
+    '你能读取最近10条消息吗？', '最近一天，帮我看看错误日志', '总结最近30分钟的群消息', '总结最近0条群消息', '查看最近8天的群消息', '总结最近101条消息']) {
+    await f.send('skip-' + f.prompts.length, text);
+    assert.equal(calls, 0, text);
+  }
+  assert.match(f.prompts.at(-1).text, /未读取群历史/);
+});
+
+test('monitored fallback uses the same combined duration and count as the API', async t => {
+  const before = Date.now() - 1000, calls = [];
+  const f = fixture(t, { history: historyLookup({ list: async ({ params }) => {
+    calls.push(params);
+    throw new Error('unavailable');
+  } }) });
+  f.config.group.listenChats.push('oc_group');
+  for (const [text, age] of [['expired', 9 * 3600_000], ['older', 4000], ['middle', 3000], ['latest', 2000]] as const) {
+    await f.send(text, text, { mentions: [], create_time: String(before - age) });
+  }
+  await f.send('query', '总结最近8小时内的群消息，最多两条', { create_time: String(before) });
+  assert.equal(calls[0].page_size, 2);
+  assert.equal(calls[0].start_time, String(Math.floor((before - 8 * 3600_000) / 1000)));
+  assert.match(f.prompts[0].text, /本地缓存[\s\S]*middle[\s\S]*latest/);
+  assert.doesNotMatch(f.prompts[0].text, /expired|older/);
+  await f.send('time-only', '查看最近8小时的群消息', { create_time: String(before + 1) });
+  assert.match(f.prompts[1].text, /older/);
+  assert.doesNotMatch(f.prompts[1].text, /expired/);
+});
