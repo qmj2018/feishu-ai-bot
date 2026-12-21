@@ -63,24 +63,32 @@ test('owner may enable an existing group, disable immediately, and cannot enable
   external.handle(f.event('/group-access on',{},'ou_owner'));await tick();
   assert.ok(!external.guests.allowed('oc_a'));
 });
-test('no implicit sources, and an empty list disables guest answers on reload', async t => {
+test('text-only guests default on in verified internal groups; explicit off persists until on', async t => {
   const f = fixture(t);
   delete f.config.group.guestRepos;
   const b = f.make();
-  assert.deepEqual(b.config.group.guestRepos, []);
-  b.guests.membership(invite, true);
-  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
-  assert.match(f.sent.at(-1)[1], /尚未配置公开资料/);
-  b.handle(f.event('source question')); await tick();
-  assert.deepEqual(f.questions, []);
-  f.config.group.guestRepos = [f.root];
-  assert.equal(b.guests.allowed('oc_a'), false);
-  b.handle(f.event('/group-access on', {}, 'ou_owner')); await tick();
-  b.handle(f.event('allowed')); await tick();
-  f.config.group.guestRepos = [];
-  b.handle(f.event('disabled')); await tick();
-  assert.equal(b.guests.allowed('oc_a'), false);
-  assert.deepEqual(f.questions, [['allowed', [f.root]]]);
+  b.handle(f.event('design'));
+  b.handle(f.event('private', { chat_type: 'p2p' }));
+  b.handle(f.event('ignored', { mentions: [] }));
+  b.handle(f.event('/permissions full-access'));
+  await tick();
+  assert.deepEqual(f.questions, [['design', []]]);
+  assert.equal(f.calls(), 0);
+  const external = f.make({ isInternalGroup: async () => false });
+  external.handle(f.event('external'));
+  external.handle(f.event('/group-access', {}, 'ou_owner')); await tick();
+  assert.match(f.sent.at(-1)[1], /未开启/);
+  b.handle(f.event('/group-access off', {create_time: '200'}, 'ou_owner')); await tick();
+  const restored = f.make();
+  restored.guests.membership({...invite, create_time: '201'}, false);
+  restored.guests.membership({...invite, create_time: '202'}, true);
+  restored.handle(f.event('blocked'));
+  restored.handle(f.event('other', {chat_id:'oc_b'})); await tick();
+  assert.deepEqual(f.questions, [['design', []], ['other', []]]);
+  restored.handle(f.event('/group-access on', {create_time:'203'}, 'ou_owner')); await tick();
+  assert.match(f.sent.at(-1)[1], /已开启/);
+  f.make().handle(f.event('again')); await tick();
+  assert.deepEqual(f.questions.at(-1), ['again', []]);
 });
 
 test('document-only knowledge supports follow-ups and discards stale history and pending answers', async t => {
@@ -91,7 +99,7 @@ test('document-only knowledge supports follow-ups and discards stale history and
   const calls = [];
   let finish, signal;
   const b = f.make({ guestAnswer: async (question, repos, abort, _agents, history, documents) => {
-    calls.push([repos, history.length, documents[0].text]);
+    calls.push([repos, history.length, documents[0]?.text]);
     if (question === 'pending') { signal = abort; return new Promise(resolve => { finish = resolve; }); }
     return 'answer';
   } });
@@ -106,7 +114,9 @@ test('document-only knowledge supports follow-ups and discards stale history and
   assert.deepEqual(calls, [[[], 0, '一楼'], [[], 1, '一楼'], [[], 0, '二楼']]);
   assert.deepEqual(f.sent.map(item => item[1]), ['answer', 'answer']);
   docs.length = 0;
-  assert.equal(b.guests.allowed('oc_a'), false);
+  b.handle(f.event('通用问题')); await tick();
+  assert.deepEqual(calls.at(-1), [[], 0, undefined]);
+  assert.equal(calls.length, 4);
 });
 test('removal aborts a running answer and prevents late delivery, even if re-invited', async t => {
   const f=fixture(t);let finish, signal;
@@ -126,11 +136,11 @@ test('guest questions inherit public persona and reply only once after completio
   finish('final answer');await tick();
   assert.deepEqual(f.sent,[['m1','final answer']]);
 });
-test('removing the inviter, clearing repos or switching to an external group fails closed', async t => {
+test('removing the inviter, invalid repos or switching to an external group fails closed', async t => {
   const f=fixture(t),b=f.make();b.guests.membership(invite,true);
   f.config.feishu.allowedUsers=['ou_other']; b.handle(f.event());await tick();
   f.config.feishu.allowedUsers=['ou_owner']; f.make({isInternalGroup:async()=>false}).handle(f.event());await tick();
-  f.config.group.guestRepos=[];b.handle(f.event());await tick();assert.equal(f.questions.length,0);
+  f.config.group.guestRepos=["relative"];b.handle(f.event());await tick();assert.equal(f.questions.length,0);
 });
 test('source lookup reads the origin default commit only, ignores local files, secrets, hidden paths and options', async t => {
   const {root}=fixture(t);
@@ -380,4 +390,9 @@ console.log('访客回答');
   assert.match(input, /工作时间为上午九点至下午六点/);
   assert.doesNotMatch(input, /内部指令|未发布的改动|AGENTS.md/);
   assert.ok(!input.includes(root));
+  await answerGuest('审查代码', [], new AbortController().signal, profile);
+  const general = JSON.parse(fs.readFileSync(path.join(root, 'request.json'), 'utf8'));
+  assert.match(general.input, /使用通用知识/);
+  assert.doesNotMatch(general.input, /内部指令|工作时间|未发布的改动/);
+  assert.ok(general.args.includes('read-only') && general.args.includes('shell_tool'));
 });

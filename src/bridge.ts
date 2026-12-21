@@ -42,7 +42,7 @@ import { createGroupMentionResolver } from './mention-reply.js';
 import { answerGuest, GroupGuests } from './group-guest.js';
 import { MAX_CONCURRENT_TASKS, MAX_SESSION_TASKS, TaskScheduler } from './task-scheduler.js';
 import { GroupBots } from './group-bot.js';
-import { groupDefaults, hasGuestKnowledge, NO_GUEST_KNOWLEDGE } from './group-defaults.js';
+import { groupDefaults, hasGuestKnowledge, validGuestSources, NO_GUEST_KNOWLEDGE } from './group-defaults.js';
 import { GroupInbox, canReadHistory, historyLookup } from './group-inbox.js';
 import { BusyTasks, type BusyTask, type BusyChoice } from './busy-tasks.js';
 import { helpText, HelpCards, type HelpPage } from './chat-help.js';
@@ -275,12 +275,14 @@ export class Bridge {
         await this.send(m.id, '仅可在已核实的内部群开启只读问答。'); return;
       }
       if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
-      if (on && !hasGuestKnowledge(this.config.group)) {
-        await this.send(m.id, NO_GUEST_KNOWLEDGE); return;
+      if (on && !validGuestSources(this.config.group)) {
+        await this.send(m.id, '访客资料配置无效，请联系管理员检查。'); return;
       }
-      this.guests.membership({ chat_id: m.chat, create_time: time, operator_id: { open_id: m.owner }, external: false }, on);
+      this.guests.membership({ chat_id: m.chat, create_time: time, operator_id: { open_id: m.owner }, external: false }, on, true);
     }
-    await this.send(m.id, this.guests.allowed(m.chat) ? '本群已开启只读问答。' : '本群未开启只读问答。');
+    const enabled = this.guests.allowed(m.chat) &&
+      (m.text === '/group-access on' || await this.isInternalGroup(m.chat));
+    await this.send(m.id, enabled ? '本群已开启只读问答。' : '本群未开启只读问答。');
   }
   private async botAccess(m: ChatMessage) {
     const match = /^\/bot-access(?:\s+(on|off))?(?:\s+.*)?$/.exec(m.text);
