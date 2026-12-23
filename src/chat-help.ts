@@ -8,6 +8,7 @@ const commands = `/usage · 查看用量
 /models · 切换模型
 /sessions · 切换会话
 /project · 查看或切换项目子目录
+/dev 仓库名 任务 · 独立分支并行开发
 /permissions · 权限设置
 /new · 新建会话（重置上下文，忙碌时排队）
 /cancel · 停止当前任务（不清空排队任务）
@@ -30,6 +31,7 @@ export const CHAT_HELP_DETAILS = `飞书机器人指令
 /new：等本会话前面的任务结束后开始新会话，重置上下文及本会话的模型、权限选择。
 /project 查看当前项目，/project <项目名> 切到工作目录下的同名子目录，/project . 返回根目录。仅目录模式支持。
 /project maas-fe 修改首页 · 切到已有项目并执行任务。
+可写目录模式下，明确仓库名的开发任务会自动使用独立工作树。/dev 仓库名 任务 可为同一仓库另开分支。
 /readonly 任务 · Codex 本轮只读。/write 任务 · 本轮沿用会话权限，不会提权。
 /sessions（或 /session）：查看你在当前对话、线程中的会话编号、名称和执行状态。\n/rename 新名称 · 修改当前会话名称，最多 32 个字符。
 /sessions all [页码]：负责人私聊查看当前机器人全部工作会话及状态，不能跨对话切换。

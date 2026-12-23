@@ -118,6 +118,7 @@ export interface ChatMessage {
   onText?: (text: string) => void;
 }
 export interface Session {
+  dev?: { id: string; repo: string; pendingFrom?: string };
   name?: string;
   cwd: string;
   scopeKey?: string;
