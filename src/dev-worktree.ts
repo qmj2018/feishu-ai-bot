@@ -21,30 +21,39 @@ export function developmentTarget(root: string, text: string) {
   const explicit = /^\/dev\s+(\S+)\s+([\s\S]+)$/.exec(text);
   if (explicit) {
     if (!isRepository(root, explicit[1]) || explicit[2].trimStart().startsWith('/')) throw new Error('invalid project');
-    return { repo: explicit[1], task: explicit[2], fresh: true };
+    return { repos: [explicit[1]], task: explicit[2], fresh: true };
   }
   if (text.startsWith('/') || !development.test(text) || existingWork.test(text) || readOnlyIntent(text)
     || /^(?:请|帮我|麻烦)*(?:分析|看看|调研|审查|排查|解释|如何|怎么|能否|设计|评估)|[?？]$|\b(?:review|explain)\b/i.test(text)) return;
-  if (/前后端/.test(text) || (text.includes('前端') && text.includes('后端'))) return;
   const names = fs.readdirSync(root, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && isRepository(root, entry.name)).map(entry => entry.name);
   const words = new Set(text.toLowerCase().match(/[a-z0-9_.-]+/g)?.map(word => word.replace(/\.$/, '')));
   const direct = names.filter(name => /^[\w.-]+$/.test(name) ? words.has(name.toLowerCase()) : text.includes(name));
-  if (direct.length > 1) return;
-  let repo = direct[0];
-  if (!repo) {
-    const front = /前端/.test(text), back = /后端/.test(text);
-    if (front === back) return;
-    const candidates = names.filter(name => (front ? /(?:^|[-_.])(?:fe|frontend|web)$/i : /(?:bff|backend|(?:^|[-_.])be)$/i).test(name));
-    if (candidates.length !== 1) return;
-    repo = candidates[0];
+  const repos = new Set(direct);
+  const both = /前后端/.test(text) || (text.includes('前端') && text.includes('后端'));
+  if (both || !direct.length) {
+    for (const [requested, pattern] of [
+      [both || text.includes('前端'), /(?:^|[-_.])(?:fe|frontend|web)$/i],
+      [both || text.includes('后端'), /(?:bff|backend|(?:^|[-_.])be)$/i],
+    ] as const) {
+      if (!requested || direct.some(name => pattern.test(name))) continue;
+      const candidates = names.filter(name => pattern.test(name));
+      if (candidates.length !== 1) return;
+      repos.add(candidates[0]);
+    }
   }
-  return { repo, task: text, fresh: false };
+  if (!repos.size || repos.size > 2) return;
+  return { repos: [...repos], task: text, fresh: false };
 }
 
 export function devDirectory(runtime: string, id: string) {
   if (!/^[a-f0-9]{32}$/.test(id)) throw new Error('invalid worktree ID');
   return path.join(fs.realpathSync(runtime), 'worktrees', id);
+}
+
+export function repositoryTree(runtime: string, id: string, name: string) {
+  if (!projectName.test(name)) throw new Error('invalid project');
+  return path.join(devDirectory(runtime, id), name);
 }
 
 export async function createDevTree(root: string, repo: string, cwd: string, branch: string, signal: AbortSignal) {
