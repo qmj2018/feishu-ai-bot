@@ -48,7 +48,12 @@ function fixture(t, directory = true, cardFailure = false, group = false) {
       let gate;
       calls.push({ ...options, assignedId: sessionId });
       return { sessionId, close() { gate?.resolve(); }, async cancel() { gate?.resolve(); }, async setModel() {},
-        async prompt(text) { gate = deferred(); gates.set(text, gate); await gate.promise; options.onText(`done ${text}`); return { stopReason: 'end_turn' }; } };
+        async prompt(prompt) {
+          // Task gates are keyed by the original message, independently of agent instructions.
+          const text = prompt.split('\n\n本轮用户请求：\n').at(-1);
+          gate = deferred(); gates.set(text, gate); await gate.promise;
+          options.onText(`done ${text}`); return { stopReason: 'end_turn' };
+        } };
     },
   };
   let bridge = new Bridge(options);

@@ -14,7 +14,7 @@ function git(cwd, ...args) {
   return r.stdout.trim();
 }
 
-function fixture(t) {
+function fixture(t, chatType: 'p2p' | 'group' = 'p2p') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-trees-'));
   const project = path.join(dir, 'project');
   fs.mkdirSync(project);
@@ -52,7 +52,9 @@ function fixture(t) {
   });
   function send(text, owner = 'owner') {
     bridge.handle({ sender: { sender_type: 'user', sender_id: { open_id: owner } }, message: {
-      chat_id: 'chat', chat_type: 'p2p', message_id: 'msg' + ++i, message_type: 'text', content: JSON.stringify({ text }) } });
+      chat_id: 'chat', chat_type: chatType, message_id: 'msg' + ++i, message_type: 'text',
+      ...(chatType === 'group' ? { mentions: [{ key: '@bot', id: { open_id: 'bot' } }] } : {}),
+      content: JSON.stringify({ text: chatType === 'group' ? '@bot ' + text : text }) } });
   }
   async function until(predicate) {
     for (let i = 0; i < 500; i++) { if (predicate()) return; await sleep(10); }
@@ -75,8 +77,64 @@ test('development matching excludes ambiguous, read-only, operational and linked
   for (const name of ['../escape', 'linked', 'missing']) assert.throws(() => match('/dev ' + name + ' 开发'));
 });
 
-test('two users develop the same repo concurrently from fresh origin HEAD, leaving local changes and branch untouched', async t => {
+test('private development keeps the selected directory and engine session across repositories and restarts', async t => {
   const f = fixture(t);
+  const backend = f.create('sample-backend');
+  const requests = ['修改 sample-fe 首页', '/write 开发后端接口', '开发前后端登录功能'];
+  for (const [index, text] of requests.entries()) {
+    f.send(text);
+    await f.until(() => f.calls.length === index + 1);
+    const call = f.calls[index];
+    assert.equal(call.cwd, f.project);
+    assert.equal(call.sessionId, f.calls[0].sessionId);
+    assert.equal(call.codexMode, 'agent');
+    assert.match(call.text, /私聊任务默认沿用当前工作目录和会话/);
+    assert.ok(call.text.endsWith(text.replace('/write ', '')));
+    call.done();
+    await f.until(() => !f.bridge.queues.size);
+    if (index === 0) f.restart();
+  }
+  assert.equal(Object.keys(f.bridge.state.sessions).length, 1);
+  assert.deepEqual(f.bridge.state.routes || {}, {});
+  assert.equal(fs.existsSync(path.join(f.dir, 'runtime', 'worktrees')), false);
+  for (const repo of [f.repo, backend]) assert.equal(git(repo, 'branch', '--list'), '* develop');
+});
+
+test('private parallel choice opens a session only and does not allocate a worktree', async t => {
+  const f = fixture(t);
+  f.send('/readonly 看看系统架构');
+  await f.until(() => f.calls.length === 1);
+  f.send('修改 sample-fe 首页');
+  await f.until(() => f.cards.length === 1 || f.calls.length > 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(Object.keys(f.bridge.state.sessions).length, 1);
+  const [token] = f.bridge.busyTasks.entries.keys();
+  f.send('/task ' + token + ' parallel');
+  await f.until(() => f.calls.length === 2);
+  assert.notEqual(f.calls[1].sessionId, f.calls[0].sessionId);
+  assert.equal(f.calls[1].cwd, f.project);
+  assert.equal(fs.existsSync(path.join(f.dir, 'runtime', 'worktrees')), false);
+});
+
+test('private /dev opts into a new session and tree without implicitly adding the next repo', async t => {
+  const f = fixture(t);
+  const backend = f.create('sample-backend');
+  f.send('/dev sample-fe 修改首页');
+  await f.until(() => f.calls.length === 1);
+  const [first] = f.calls;
+  assert.notEqual(first.cwd, f.project);
+  assert.ok(fs.existsSync(path.join(first.cwd, '.git')));
+  first.done();
+  await f.until(() => !f.bridge.queues.size);
+  f.send('开发后端接口');
+  await f.until(() => f.calls.length === 2);
+  assert.equal(f.calls[1].sessionId, first.sessionId);
+  assert.equal(f.calls[1].cwd, first.cwd);
+  assert.equal(git(backend, 'branch', '--list'), '* develop');
+});
+
+test('two users develop the same repo concurrently from fresh origin HEAD, leaving local changes and branch untouched', async t => {
+  const f = fixture(t, 'group');
   const remote = path.join(f.dir, 'remote');
   git(f.dir, 'clone', f.repo, remote);
   git(remote, 'commit', '--allow-empty', '-m', 'remote commit');
@@ -112,7 +170,7 @@ test('two users develop the same repo concurrently from fresh origin HEAD, leavi
 });
 
 test('front and back end turns queue on one conversation and restore both trees after restart', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   f.create('sample-backend');
   f.send('开发前端登录页');
   f.send('开发后端接口');
@@ -121,6 +179,7 @@ test('front and back end turns queue on one conversation and restore both trees 
   assert.equal(Object.keys(f.bridge.state.sessions).length, 1);
   const [first] = f.calls;
   assert.match(first.text, /开发前端登录页$/);
+  assert.doesNotMatch(first.text, /私聊任务/);
   const front = path.join(first.cwd, 'sample-fe');
   const back = path.join(first.cwd, 'sample-backend');
   fs.writeFileSync(path.join(front, 'dirty'), 'keep');
@@ -145,7 +204,7 @@ test('front and back end turns queue on one conversation and restore both trees 
 });
 
 test('a combined request preserves an existing discussion including provider binding', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   f.create('sample-backend');
   f.send('设计登录方案');
   await f.until(() => f.calls.length === 1);
@@ -163,7 +222,7 @@ test('a combined request preserves an existing discussion including provider bin
 });
 
 test('extend the already selected legacy dev worktree without changing routes or provider context', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   f.create('sample-backend');
   f.send('/dev sample-fe 修改首页');
   await f.until(() => f.calls.length === 1);
@@ -198,7 +257,7 @@ test('read-only and manual projects do not create branches, explicit /dev forks 
 });
 
 test('missing remote HEAD never falls back to a dirty or stale checkout', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   git(f.repo, 'remote', 'add', 'origin', path.join(f.dir, 'missing'));
   f.send('修改 sample-fe');
   await f.until(() => !f.bridge.queues.size);
@@ -267,7 +326,7 @@ test('a restored worktree cannot be replaced by a symlink to another checkout', 
 });
 
 test('a partial checkout is reused on retry without new sessions or loss of local changes', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   const backend = f.create('sample-backend');
   git(backend, 'remote', 'add', 'origin', path.join(f.dir, 'missing'));
   f.send('开发前后端登录功能');
@@ -289,7 +348,7 @@ test('a partial checkout is reused on retry without new sessions or loss of loca
 });
 
 test('explicit root switch leaves the original multi-repository conversation selectable', async t => {
-  const f = fixture(t);
+  const f = fixture(t, 'group');
   f.create('sample-backend');
   f.send('开发前后端登录功能');
   await f.until(() => f.calls.length === 1);

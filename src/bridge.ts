@@ -444,6 +444,8 @@ export class Bridge {
     const project = this.config.project;
     const session = this.state.sessions[key];
     const forced = /^\/dev(?:\s|$)/.test(m.text);
+    // In DMs, even choosing a parallel session does not request a new checkout.
+    if (m.privateChat && !forced) return;
     if (m.mentionOnly || m.imageKey || project?.workspaceMode !== 'project-directory' || !project.path
       || (session?.provider !== 'claude' && (session?.codexMode || this.config.agents?.codexMode || 'read-only') === 'read-only')) return;
     if (!forced && session && !session.dev && !session.devWorkspace && session.cwd !== project.path) return;
@@ -944,9 +946,11 @@ export class Bridge {
         const { id, repos } = saved.devWorkspace;
         for (const repo of repos) trees.push(repo + ' = ' + repositoryTree(this.root, id, repo));
       }
-      const configuredTask = buildAgentPrompt(trees.length
+      const taskRequest = trees.length
         ? '请在本会话内完成开发，使用下列 Git 工作树。不要另开会话，也不要修改其他工作树。\n' + trees.join('\n') + '\n' + request
-        : request, this.config, trees.length ? this.config.project!.path! : saved.cwd);
+        : request;
+      const reuseWorkspace = !!m.privateChat && this.config.project?.workspaceMode === 'project-directory';
+      const configuredTask = buildAgentPrompt(taskRequest, this.config, trees.length ? this.config.project!.path! : saved.cwd, reuseWorkspace);
       let stopReason: string;
       try {
         const result = await Promise.race([agent.prompt(configuredTask, image), new Promise<never>((_, reject) => {
