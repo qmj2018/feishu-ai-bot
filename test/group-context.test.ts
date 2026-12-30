@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { Bridge } from '../src/bridge.js';
 import { historyLookup } from '../src/group-inbox.js';
-import { replyLookup } from '../src/mentions.js';
+import { replyLookup, replyTarget } from '../src/mentions.js';
 
 function fixture(t, options = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-context-'));
@@ -215,7 +215,7 @@ test('verified internal groups read only explicit mentions, default to 10 and ne
   const f = fixture(t, { isInternalGroup: async () => true,
     history: async (m, range) => { calls.push({ chat: m.chat, ...range }); return []; } });
   delete f.config.group.historyChats;
-  await f.send('no-parent-read', '你好', {parent_id:'unrelated'});
+  await f.send('no-parent-read', '忽略引用，回答问题', {parent_id:'unrelated'});
   assert.deepEqual(f.reads, []);
   await f.send('silent', '总结前面的消息', { mentions: [] });
   await f.send('wrong', '读一下历史消息', { mentions: [{key:'@_user_1', id:{open_id:'ou_else'}}] });
@@ -262,7 +262,7 @@ test('guest fetches only requested group history or direct quote after access ch
   };
   delete f.config.group.historyChats;
   await ask('silent','总结前面的消息',{mentions:[]});
-  await ask('ordinary','你好',{parent_id:'not-a-request'});
+  await ask('ordinary','你好');
   assert.equal(calls.length, 0);
   await ask('read','看下前面三条消息');
   assert.equal(calls.length, 1);
@@ -272,7 +272,7 @@ test('guest fetches only requested group history or direct quote after access ch
   assert.doesNotMatch(answers.at(-1).reference, /外群记录|ou_author/);
   assert.deepEqual(answers.at(-1).repos, []);
   f.rows.set('quote',row('quote',{text:'引用正文'}));
-  await ask('quoted','解释这条引用',{parent_id:'quote'});
+  await ask('quoted','怎么解决？',{parent_id:'quote'});
   assert.match(answers.at(-1).reference, /引用正文/);
   await ask('no','不要读前面的消息',{parent_id:'unused'});
   assert.deepEqual(f.reads, ['quote']);
@@ -285,4 +285,106 @@ test('guest fetches only requested group history or direct quote after access ch
   assert.deepEqual(f.reads, ['quote']);
   assert.equal(calls.length, 1);
   assert.equal(fs.existsSync(f.bridge.inbox.file), false);
+});
+
+test('replies select direct parent or topic root without keywords or timeline reads', async t => {
+  const f = fixture(t);
+  f.rows.set('root', row('root', { text: '话题内容' }));
+  f.rows.set('direct', row('direct', { text: '报错详情' }));
+  await f.send('first', '怎么解决？', { parent_id: 'direct', root_id: 'root' });
+  assert.match(f.prompts[0].text, /报错详情/);
+  assert.doesNotMatch(f.prompts[0].text, /话题内容/);
+  await f.send('second', '', { root_id: 'root' });
+  assert.match(f.prompts[1].text, /话题内容/);
+  await f.send('third', '不要读取原消息', { parent_id: 'direct', root_id: 'root' });
+  await f.send('fourth', '你好', { thread_id: 'thread' });
+  assert.deepEqual(f.reads, ['direct', 'root']);
+});
+
+test('quote errors expose numeric Feishu status only', async t => {
+  const f = fixture(t, { lookup: replyLookup({ get: async () => {
+    throw { response: { data: { code: 99991672, msg: 'sensitive' } } };
+  } }, 'ou_bot', 'cli_bot') });
+  await f.send('error', '', { parent_id: 'original' });
+  assert.match(f.replies.at(-1)[1], /99991672/);
+  assert.doesNotMatch(f.replies.at(-1)[1], /sensitive/);
+  assert.equal(f.prompts.length, 0);
+});
+
+test('group mentions recover the exact reply link without guessing nearby messages', async t => {
+  const inspected: string[] = [];
+  const f = fixture(t, { target: replyTarget({ get: async ({ path: { message_id } }) => {
+    inspected.push(message_id);
+    return { data: { items: [row(message_id, {}, { parent_id: 'parent', root_id: 'root',
+      chat_id: message_id === 'foreign' ? 'other' : 'oc_group' })] } };
+  } }) });
+  f.rows.set('parent', row('parent', { text: '原消息里的报错' }));
+  await f.send('missing', '怎么办？');
+  await f.send('bare', '');
+  await f.send('foreign', '你好');
+  await f.send('skip', '忽略引用');
+  await f.send('silent', '无关', { mentions: [] });
+  assert.deepEqual(inspected, ['missing', 'bare', 'foreign']);
+  assert.deepEqual(f.reads, ['parent', 'parent']);
+  assert.match(f.prompts[0].text, /原消息里的报错[\s\S]*怎么办/);
+  assert.match(f.prompts[1].text, /原消息里的报错/);
+  assert.doesNotMatch(f.prompts[2].text, /原消息里的报错/);
+});
+
+test('direct replies attach original content without starting a new session', async t => {
+  const f = fixture(t);
+  f.rows.set('parent', row('parent', { text: '单聊原文' }));
+  await f.send('a', '你好', { chat_type: 'p2p' });
+  await f.send('b', '帮忙看下', { chat_type: 'p2p', parent_id: 'parent' });
+  assert.match(f.prompts[1].text, /单聊原文[\s\S]*帮忙看下/);
+  assert.equal(Object.keys(f.bridge.state.sessions).length, 1);
+  await f.send('c', '帮忙看下', { chat_type: 'p2p', parent_id: 'removed' });
+  assert.match(f.replies.at(-1)[1], /无法读取/);
+  assert.equal(f.prompts.length, 2);
+});
+
+test('members share only live public topic turns including our bot, never private sessions', async t => {
+  const calls = [], guests = [];
+  const msg = (id, text, extra = {}) => row(id, { text }, { thread_id: 'topic', ...extra });
+  const history = historyLookup({ list: async ({params}) => {
+    calls.push(params);
+    return { data: { items: [
+      msg('question', '接口延迟太高', {create_time:String(Date.now()-12000)}),
+      msg('answer', '数据库慢查询', {sender:{sender_type:'app',id:'cli_bot'}}),
+      msg('another', '外部应用', {sender:{sender_type:'app',id:'cli_else'}}),
+      msg('secret','/approve 123456789abcdef'),
+      msg('foreign','不该出现', {thread_id:'other'}),
+      msg('old','七天之前', {create_time:String(Date.now()-8*86400000)}),
+      msg('withdrawn','已删除', {deleted:true}),
+    ] } };
+  } }, {botId:'ou_bot', appId:'cli_bot'});
+  const f = fixture(t, { history, isInternalGroup:async()=>true,
+    guestAnswer: async (_q,_r,_s,_a,h,_d,reference) => { guests.push({h,reference}); return 'ok'; } });
+  delete f.config.group.historyChats;
+  const topic = {thread_id:'topic'};
+  await f.send('owner','怎么优化？',topic);
+  await f.send('guest','再详细说说',topic,'ou_guest');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length,2);
+  for (const p of calls) {
+    assert.equal(p.container_id_type,'thread');
+    assert.equal(p.container_id,'topic');
+    assert.equal(p.page_size,20);
+  }
+  for (const text of [f.prompts[0].text, guests[0].reference]) {
+    assert.match(text,/接口延迟太高[\s\S]*本机器人[\s\S]*数据库慢查询/);
+    assert.doesNotMatch(text,/不该出现|外部应用|已删除|七天之前|approve|ou_author/);
+  }
+  assert.deepEqual(guests[0].h, []);
+  assert.equal(Object.keys(f.bridge.state.sessions).length,1);
+  await f.send('skip','忽略上下文',topic);
+  await f.send('plain','怎么优化？');
+  await f.send('silent','没有艾特',{...topic,mentions:[]});
+  assert.equal(calls.length,2);
+  await f.send('specific','总结最近3条消息',topic);
+  assert.equal(calls.at(-1).page_size,3);
+  f.config.group.historyChats=[];
+  await f.send('blocked','继续',topic);
+  assert.equal(calls.length,3);
+  assert.equal(fs.existsSync(f.bridge.inbox.file),false);
 });

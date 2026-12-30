@@ -200,8 +200,8 @@ export class GroupGuests {
             if (reference && !await validate()) return;
             if (signal.aborted) return;
             result = await this.answer(text, current.group?.guestRepos ?? [], signal, current.agents,
-              reference ? [] : history, current.group?.guestDocs, reference);
-            success = !reference;
+              reference || message.threadId ? [] : history, current.group?.guestDocs, reference);
+            success = !reference && !message.threadId;
           } catch {
             result = (current.agents?.escalationUserId ? '[[NEEDS_OWNER]]\n' : '') + '群内只读问答暂时不可用，请稍后重试。';
           }

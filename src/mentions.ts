@@ -42,7 +42,7 @@ export function resolveMentions(input: string, mentions: Mention[], botId?: stri
 
 type Candidate = { id: string; name: string };
 type Quote = { text: string; imageKey?: string; multiple?: boolean };
-type Lookup = (chat: string, parent: string, directOnly?: boolean) => Promise<{ people: Candidate[]; quote?: Quote }>;
+type Lookup = (chat: string, parent: string, directOnly?: boolean) => Promise<{ people: Candidate[]; quote?: Quote; reason?: string }>;
 
 function quotedContent(type?: string, content?: string): Quote | undefined {
   if (!content || !['text', 'image', 'post'].includes(type || '')) return;
@@ -59,6 +59,17 @@ function quotedContent(type?: string, content?: string): Quote | undefined {
   } catch { return; }
 }
 
+// Resolve a missing parent from the triggering message only, never from nearby messages.
+export function replyTarget(api: Pick<Client['im']['v1']['message'], 'get'>) {
+  return async (chat: string, id: string) => {
+    const result = await api.get({ path: { message_id: id } });
+    if (result.code) return;
+    const item = result.data?.items?.find(row => row.message_id === id && row.chat_id === chat && !row.deleted);
+    const parent = item?.parent_id || item?.root_id;
+    return parent !== id ? parent : undefined;
+  };
+}
+
 // Read only the quoted message and, for this bot's results, the original task.
 export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, botId: string, appId: string): Lookup {
   return async (chat, parent, directOnly = false) => {
@@ -66,14 +77,27 @@ export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, bot
     let quote: Quote | undefined;
     let id = parent;
     for (let depth = 0; depth < 2; depth++) {
+      let errorCode: unknown;
       const response = await api.get({ path: { message_id: id }, params: { user_id_type: 'open_id', with_sender_name: true } })
-        .catch(() => undefined);
-      if (!response) break;
+        .catch(error => { errorCode = error?.response?.data?.code; return undefined; });
+      if (!response || response.code) {
+        if (depth) break;
+        const value = response?.code ?? errorCode;
+        const code = typeof value === 'number' ? '（错误码 ' + value + '）' : '';
+        return { people, reason: '飞书消息查询失败' + code + '。' };
+      }
       const item = response.data?.items?.find(row => row.message_id === id);
-      if (response.code || !item || item.chat_id !== chat || item.deleted) break;
+      if (!item || item.chat_id !== chat) break;
+      if (item.deleted) {
+        if (depth) break;
+        return { people, reason: '原消息已撤回或删除。' };
+      }
       const sender = item.sender;
       const own = sender?.sender_type === 'app' && (sender.id === appId || sender.open_bot_id === botId);
-      if (!own && sender?.sender_type !== 'user') break;
+      if (!own && sender?.sender_type !== 'user') {
+        if (depth) break;
+        return { people, reason: '仅支持群成员或本机器人发送的消息。' };
+      }
       // Only the direct parent supplies content. A second lookup is for attribution alone.
       if (!depth) quote = quotedContent(item.msg_type, item.body?.content);
       if (!own && sender?.id_type === 'open_id')
@@ -84,7 +108,7 @@ export function replyLookup(api: Pick<Client['im']['v1']['message'], 'get'>, bot
       if (directOnly || !own || !item.parent_id) break;
       id = item.parent_id;
     }
-    return { people, quote };
+    return quote ? { people, quote } : { people, reason: '未取得可用内容，仅支持文字、图片和富文本。' };
   };
 }
 

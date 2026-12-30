@@ -7,6 +7,7 @@ export interface HistoryRange {
   before: number;
   limit: number;
   hours: number;
+  automatic?: boolean;
 }
 
 // Normalize a range to “最近” before checking the surrounding intent.
