@@ -42,6 +42,7 @@ import { browserTurn, createImageReply, createVideoReply } from './browser-reply
 import { createMarkdownReply } from './markdown-reply.js';
 import { createGroupMentionResolver } from './mention-reply.js';
 import { answerGuest, GroupGuests } from './group-guest.js';
+import { createDevTree, devDirectory, developmentTarget, repositoryTree } from './dev-worktree.js';
 import { readOnlyIntent } from './task-intent.js';
 import { MAX_CONCURRENT_TASKS, MAX_SESSION_TASKS, TaskScheduler } from './task-scheduler.js';
 import { GroupBots } from './group-bot.js';
@@ -396,6 +397,28 @@ export class Bridge {
       }
       void reply(sessions.length ? sessions.map(([id, session]) => `${id === key ? '当前 ' : ''}${id.slice(0, 8)}：${this.queues.has(id) ? '执行中/排队中' : '空闲'} · ${session.name || '未命名'}；切换：/session ${id.slice(0, 8)}`).join('\n') : '当前对话尚未建立会话。').catch(() => {}); return;
     }
+    if (!m.text.startsWith('/') || /^\/(?:dev|write)(?:\s|$)/.test(m.text)) {
+      try {
+        const dev = this.development(key, m);
+        if (dev?.fresh) {
+          const next = this.startDevelopment(scopeKey, key, dev.repos[0], { ...m, text: dev.task });
+          if (!next) void reply('任务队列已满，请稍后重试。').catch(() => {});
+          return;
+        }
+        if (dev) {
+          const busy = this.queues.has(key);
+          const accepted = this.canEnqueue(key);
+          this.enqueue(key, m, dev.repos);
+          if (busy && accepted) void reply('已排入当前会话，前一个任务结束后继续开发。').catch(() => {});
+          return;
+        }
+        if (/^\/dev(?:\s|$)/.test(m.text)) {
+          void reply('请在可写的目录模式会话中使用 /dev 仓库名 开发任务。').catch(() => {}); return;
+        }
+      } catch {
+        void reply('无法创建开发会话，请检查工作区和仓库名。').catch(() => {}); return;
+      }
+    }
     if (/^\/project(?:\s|$)/.test(m.text)) {
       const [, name = '', task] = /^\/project(?:\s+(\S+))?(?:\s+([\s\S]+))?$/.exec(m.text) || [];
       if (task?.startsWith('/') && !/^\/(readonly|write|tech-design)\s/.test(task)) { void reply('请先切换项目，再单独发送管理命令。'); return; }
@@ -425,11 +448,49 @@ export class Bridge {
     }
     this.enqueue(key, m);
   }
+  // Only an explicit fork may change the selected conversation.
+  private development(key: string, m: ChatMessage, parallel = false) {
+    const project = this.config.project;
+    const session = this.state.sessions[key];
+    const forced = /^\/dev(?:\s|$)/.test(m.text);
+    // In DMs, even choosing a parallel session does not request a new checkout.
+    if (m.privateChat && !forced) return;
+    if (m.mentionOnly || m.imageKey || project?.workspaceMode !== 'project-directory' || !project.path
+      || (session?.provider !== 'claude' && (session?.codexMode || this.config.agents?.codexMode || 'read-only') === 'read-only')) return;
+    if (!forced && session && !session.dev && !session.devWorkspace && session.cwd !== project.path) return;
+    const write = /^\/write\s+([^/][\s\S]*)$/.exec(m.text);
+    const target = developmentTarget(project.path, write ? write[1] : m.text);
+    if (target) return write ? { ...target, task: m.text } : target;
+    // A parallel choice in an isolated session can omit the current repository name.
+    if (parallel && session?.dev && !m.text.startsWith('/') && !readOnlyIntent(m.text))
+      return { repos: [session.dev.repo], task: m.text, fresh: true };
+  }
+
+  private startDevelopment(scopeKey: string, from: string, repo: string, m: ChatMessage) {
+    const key = crypto.randomBytes(32).toString('hex');
+    if (!this.canEnqueue(key)) return;
+    const source = this.state.sessions[from];
+    const id = key.slice(0, 32);
+    const cwd = devDirectory(this.root, id);
+    const previous = this.state;
+    this.state = { ...previous, routes: { ...previous.routes, [scopeKey]: key },
+      sessions: { ...previous.sessions, [key]: { cwd, scopeKey, dev: { id, repo, pendingFrom: from },
+        provider: source?.provider, codexMode: source?.codexMode, models: { ...source?.models },
+        reasoningEfforts: { ...source?.reasoningEfforts } } } };
+    try { this.persist(); } catch (error) { this.state = previous; throw error; }
+    this.enqueue(key, m);
+    return key;
+  }
+
   private selectProject(scopeKey: string, key: string, name: string, existingOnly = false) {
     if (this.config.project?.workspaceMode !== 'project-directory' || !this.config.project.path)
       return '仅目录模式支持 /project。当前会话使用独立 worktree。';
     const root = resolveProjectPath(this.config.project.path, { requireGit: false });
     const current = this.state.sessions[key];
+    if (!name && current?.devWorkspace) return '当前会话的开发仓库：' +
+      [current.dev?.repo, ...current.devWorkspace.repos].filter(Boolean).join('、');
+    if (!name && current?.dev) return '当前开发仓库：' + current.dev.repo +
+      (current.dev.pendingFrom ? '，工作树准备中' : '，初始分支 bot' + current.dev.id.slice(0, 16));
     if (!name) return '当前项目：' + (path.relative(root, current?.cwd || root) || '.');
     if (name !== '.' && !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(name))
       return '用法：/project 项目名（1–64 个字母、汉字、数字、下划线或短横线，首字符为字母、汉字或数字），/project . 返回根目录。';
@@ -441,7 +502,9 @@ export class Bridge {
       fs.mkdirSync(cwd, { mode: 0o700 });
     }
     if (resolveProjectPath(cwd, { requireGit: false }) !== cwd) throw new Error('Invalid project path');
-    const next = name === '.' ? scopeKey : crypto.createHash('sha256').update(JSON.stringify([scopeKey, name])).digest('hex');
+    // The original scope can itself be a development conversation. Keep it selectable.
+    const next = name === '.' && !this.state.sessions[scopeKey]?.devWorkspace ? scopeKey
+      : crypto.createHash('sha256').update(JSON.stringify([scopeKey, name])).digest('hex');
     const existing = this.state.sessions[next];
     if (existing && existing.cwd !== cwd) throw new Error('Project path changed');
     const previous = this.state;
@@ -482,8 +545,19 @@ export class Bridge {
       key = crypto.randomBytes(32).toString('hex');
       try {
         const source = this.state.sessions[entry.key];
+        const dev = this.development(entry.key, entry.message, true);
+        if (dev) {
+          const next = this.startDevelopment(entry.scopeKey, entry.key, dev.repos[0], entry.message);
+          if (!next) return { type: 'error', content: '任务队列已满，请稍后重试。' };
+          this.busyTasks.entries.delete(token);
+          return { type: 'info', content: '正在为并行会话 ' + next.slice(0, 8) + ' 准备独立工作树。' };
+        }
         const next = this.ensureSession(key, false);
-        if (source && this.config.project?.workspaceMode === 'project-directory') next.cwd = source.cwd;
+        if (source && this.config.project?.workspaceMode === 'project-directory') {
+          next.cwd = source.cwd;
+          if (source.dev) next.dev = { ...source.dev };
+          if (source.devWorkspace) next.devWorkspace = structuredClone(source.devWorkspace);
+        }
         next.scopeKey = entry.scopeKey;
         if (source) {
           next.provider = source.provider || 'codex';
@@ -506,7 +580,7 @@ export class Bridge {
   canEnqueue(key: string) {
     return (this.queues.get(key)?.size || 0) < MAX_SESSION_TASKS && (this.queues.has(key) || this.queues.size < MAX_CONCURRENT_TASKS);
   }
-  private async schedulePrompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>) {
+  private async schedulePrompt(key: string, m: ChatMessage, reply: (text: string) => Promise<unknown>, repos?: string[]) {
     const saved = this.state.sessions[key];
     const mode = saved?.codexMode || this.config.agents?.codexMode || 'read-only';
     const claude = saved?.provider === 'claude';
@@ -517,10 +591,16 @@ export class Bridge {
     const readOnly = !claude && (m.mentionOnly || (explicit ? explicit[1] === 'readonly'
       : !m.imageKey && readOnlyIntent(m.text)));
     const writable = claude || (!readOnly && mode !== 'read-only');
+    // Keep the original cwd when the provider has already bound a conversation to it.
+    const missing = writable && repos ? repos.filter(repo => repo !== saved?.dev?.repo && !saved?.devWorkspace?.repos.includes(repo)) : [];
+    const workspace = missing.length ? saved?.devWorkspace || { id: crypto.randomBytes(16).toString('hex'), repos: [] as string[] } : undefined;
+    const firstWorkspace = workspace && !saved?.devWorkspace && !saved?.dev && !saved?.sessionId &&
+      !Object.values(saved?.engineSessions || {}).some(Boolean) ? devDirectory(this.root, workspace.id) : undefined;
     const directory = writable && this.config.project?.workspaceMode === 'project-directory'
-      ? saved?.cwd || this.config.project.path : undefined;
+      ? firstWorkspace || saved?.cwd || this.config.project.path : undefined;
     // WSL mounts can alias differently cased directory names.
-    const writer = directory && fs.realpathSync(directory).normalize('NFC').toLowerCase();
+    const writer = directory && (firstWorkspace || saved?.dev?.pendingFrom ? directory : fs.realpathSync(directory))
+      .normalize('NFC').toLowerCase();
     const controller = new AbortController();
     this.waiting.set(key, controller);
     try {
@@ -533,13 +613,63 @@ export class Bridge {
           void reply(reason + '。已自动排队，当前等待队列第 ' + position + ' 位。可用 /cancel 取消等待。').catch(() => {});
         },
       }, async () => {
-        this.waiting.delete(key);
         if (!this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+        if (saved?.dev?.pendingFrom) {
+          if (!writable) { await reply('工作树尚未创建，请切换到已有会话。'); return; }
+          const { repo, id } = saved.dev;
+          const branch = 'bot' + id.slice(0, 16);
+          try {
+            const base = await createDevTree(this.config.project!.path!, repo, saved.cwd, branch, controller.signal);
+            const previous = saved.dev.pendingFrom;
+            delete saved.dev.pendingFrom;
+            try { this.persist(); } catch (error) { saved.dev.pendingFrom = previous; throw error; }
+            if (controller.signal.aborted || !this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+            await reply('开发会话 ' + key.slice(0, 8) + ' 已就绪，仓库 ' + repo + '，分支 ' + branch + '，基线 ' + base.slice(0, 8) + '。').catch(() => {});
+          } catch {
+            if (!controller.signal.aborted) await reply('独立工作树准备失败，未执行开发任务。请检查仓库和 Git 认证，可用 /sessions 切回原会话。');
+            return;
+          }
+        }
+        if (workspace) {
+          const branch = 'bot' + (saved?.dev?.id || workspace.id).slice(0, 16);
+          try {
+            const session = this.ensureSession(key);
+            for (const repo of missing) {
+              if (controller.signal.aborted || !this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+              const tree = repositoryTree(this.root, workspace.id, repo);
+              await createDevTree(this.config.project!.path!, repo, tree, branch, controller.signal);
+              // Retain a successful first checkout even if the second remote is unavailable.
+              workspace.repos.push(repo);
+              session.devWorkspace = workspace;
+              if (firstWorkspace) session.cwd = firstWorkspace;
+              this.persist();
+            }
+          } catch {
+            if (!controller.signal.aborted) await reply('独立工作树准备失败，未执行开发任务。请检查 Git 认证后在本会话重试。');
+            return;
+          }
+          if (controller.signal.aborted || !this.refreshAccess() || !this.config.feishu?.allowedUsers?.includes(m.owner)) return;
+          await reply('当前会话 ' + key.slice(0, 8) + ' 已准备 ' + missing.join('、') + ' 的工作树，分支 ' + branch + '。').catch(() => {});
+        }
+        if (controller.signal.aborted) return;
+        this.waiting.delete(key);
         await this.prompt(key, m, reply, !!readOnly);
       });
-    } finally { this.waiting.delete(key); }
+    } finally {
+      this.waiting.delete(key);
+      // A cancelled/failed checkout must not leave the conversation on a missing directory.
+      if (saved?.dev?.pendingFrom && saved.scopeKey && this.queues.get(key)?.size === 1) {
+        if (this.state.routes?.[saved.scopeKey] === key) {
+          const previous = saved.dev.pendingFrom;
+          if (previous === saved.scopeKey || !this.state.sessions[previous]) delete this.state.routes[saved.scopeKey];
+          else this.state.routes[saved.scopeKey] = previous;
+        }
+        delete this.state.sessions[key];
+        this.persist();
+      }
+    }
   }
-  enqueue(key: string, m: ChatMessage) {
+  enqueue(key: string, m: ChatMessage, repos?: string[]) {
     const reply = (text: string) => this.send(m.id, text);
     const queue = this.queues.get(key) || { chain: Promise.resolve(), size: 0 };
     if (!this.canEnqueue(key)) {
@@ -551,7 +681,7 @@ export class Bridge {
       if (m.text === '/new') {
         const session = this.state.sessions[key];
         if (session && this.config.project?.workspaceMode === 'project-directory' && session.cwd !== this.config.project.path)
-          this.state.sessions[key] = { cwd: session.cwd, scopeKey: session.scopeKey };
+          this.state.sessions[key] = { cwd: session.cwd, scopeKey: session.scopeKey, dev: session.dev, devWorkspace: session.devWorkspace };
         else delete this.state.sessions[key];
         this.persist();
         await reply(this.config.project?.workspaceMode === 'project-directory'
@@ -564,7 +694,7 @@ export class Bridge {
       if (/^\/models?(?: (codex|claude))?$/.test(m.text)) {
         await this.showModels(key, m, reply); return;
       }
-      await this.schedulePrompt(key, m, reply);
+      await this.schedulePrompt(key, m, reply, repos);
     }).catch(async error => {
       const message = error instanceof TaskTimeoutError
         ? `会话 ${key.slice(0, 8)} 的任务已达到 2 小时执行上限，已停止本次执行。会话 ID 和已完成的文件修改已保留；可用 /session ${key.slice(0, 8)} 切回该会话，再发送“继续”恢复上下文并继续任务，无需 /new。`
@@ -622,8 +752,21 @@ export class Bridge {
     }
     if (this.config.project?.workspaceMode === 'project-directory') {
       const root = resolveProjectPath(this.config.project.path, { requireGit: false });
-      if ((saved.cwd !== root && path.dirname(saved.cwd) !== root)
+      if (saved.dev) {
+        if (saved.dev.pendingFrom || saved.cwd !== devDirectory(this.root, saved.dev.id)
+          || resolveProjectPath(saved.cwd) !== saved.cwd) throw new Error('独立工作树不可用');
+      } else if (saved.devWorkspace) {
+        const parent = devDirectory(this.root, saved.devWorkspace.id);
+        if (saved.cwd !== root && saved.cwd !== parent) throw new Error('开发目录已变更');
+      } else if ((saved.cwd !== root && path.dirname(saved.cwd) !== root)
         || resolveProjectPath(saved.cwd, { requireGit: false }) !== saved.cwd) throw new Error('工作目录已变更');
+      if (saved.devWorkspace) {
+        const { id, repos } = saved.devWorkspace;
+        for (const repo of repos) {
+          const tree = repositoryTree(this.root, id, repo);
+          if (resolveProjectPath(tree) !== tree) throw new Error('开发工作树已变更');
+        }
+      }
     }
     saved.provider ||= 'codex';
     saved.models ||= {};
@@ -810,7 +953,17 @@ export class Bridge {
           + JSON.stringify({ text: quote.text, image: quote.imageKey ? (m.imageKey ? '仅附当前消息图片' : '已附引用图片') : undefined })
         : '引用消息不可用。' + (parent?.reason || '') + '请勿猜测其内容。若需要原文，请用户重新发送。';
       const context = [history, reference].filter(Boolean).join('\n\n');
-      const configuredTask = buildAgentPrompt(context ? context + '\n\n当前用户请求：\n' + prompt : prompt, this.config, saved.cwd);
+      const request = context ? context + '\n\n当前用户请求：\n' + prompt : prompt;
+      const trees = saved.dev ? [saved.dev.repo + ' = ' + saved.cwd] : [];
+      if (saved.devWorkspace) {
+        const { id, repos } = saved.devWorkspace;
+        for (const repo of repos) trees.push(repo + ' = ' + repositoryTree(this.root, id, repo));
+      }
+      const taskRequest = trees.length
+        ? '请在本会话内完成开发，使用下列 Git 工作树。不要另开会话，也不要修改其他工作树。\n' + trees.join('\n') + '\n' + request
+        : request;
+      const reuseWorkspace = !!m.privateChat && this.config.project?.workspaceMode === 'project-directory';
+      const configuredTask = buildAgentPrompt(taskRequest, this.config, trees.length ? this.config.project!.path! : saved.cwd, reuseWorkspace);
       let stopReason: string;
       try {
         const result = await Promise.race([agent.prompt(configuredTask, image), new Promise<never>((_, reject) => {
@@ -857,7 +1010,14 @@ export class Bridge {
       finally { await stopReaction(); }
     }
   }
-  close() { this.scheduler.close(); this.guests.close(); this.botPeers.close(); for (const agent of this.active.values()) agent.close(); for (const token of this.broker.pending.keys()) this.broker.finish(token); }
+  close() {
+    this.scheduler.close();
+    for (const controller of this.waiting.values()) controller.abort();
+    this.guests.close();
+    this.botPeers.close();
+    for (const agent of this.active.values()) agent.close();
+    for (const token of this.broker.pending.keys()) this.broker.finish(token);
+  }
 }
 
 export async function startBridge(root: string, config: RuntimeConfig) {
